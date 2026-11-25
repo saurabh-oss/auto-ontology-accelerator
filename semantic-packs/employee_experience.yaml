@@ -1,0 +1,134 @@
+# Certified employee-experience KPI pack (analytical side of hire-to-retire).
+#
+# Covers reporting questions only. Transactions - requesting leave, opening an
+# IT ticket, enrolling in a course - are actions against systems of record and
+# are out of scope for a read-only semantic layer.
+#
+# See marketing_kpis.yaml for how packs are verified and applied.
+version: "2.0"
+domain: employee_experience
+database: enterprise_dw
+owner: people-analytics
+golden_for_history_days: 180
+
+conventions:
+  population: "Workforce metrics count ACTIVE employees only (emp_stat_cd = 'ACTIVE') unless stated."
+  overdue: "There is no OVERDUE status. Overdue means PENDING with due_dt before today."
+  cancelled: "CANCELLED tasks are excluded from completion rates: they were never expected to be done."
+  mandatory: "Compliance metrics use mandatory courses only (is_mand_flg)."
+
+entities:
+  - name: Employee
+    table: hr_gold.dim_emp_mstr
+    primary_key: [emp_id]
+    description: A current or former employee, with department, country, band and manager.
+    pii_columns: [emp_full_nm, emp_email]
+  - name: Onboarding Task
+    table: hr_gold.fct_onb_task
+    primary_key: [task_id]
+    description: One onboarding step for one new hire, owned by an HR, IT, identity or learning system.
+  - name: Learning Enrollment
+    table: hr_gold.fct_lms_enrl
+    primary_key: [enrl_id]
+    description: One employee's enrollment in one course, mandatory or elective.
+  - name: Leave Balance
+    table: hr_gold.fct_pto_bal
+    primary_key: [emp_id, pto_typ_cd, bal_yr]
+    description: Days of leave accrued and used per employee, leave type and year.
+
+metrics:
+  - name: Active Headcount
+    term: Employee
+    unit: employees
+    description: Number of currently active employees.
+    sql: |
+      SELECT COUNT(*) AS active_headcount
+      FROM hr_gold.dim_emp_mstr e
+      WHERE e.emp_stat_cd = 'ACTIVE'
+    golden: {active_headcount: 590}
+
+  - name: Onboarding Completion Rate
+    term: Onboarding Task
+    unit: percent
+    description: >-
+      Completed onboarding tasks as a share of all non-cancelled onboarding tasks,
+      for active employees.
+    sql: |
+      SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE t.task_stat_cd = 'COMPLETED')
+                   / NULLIF(COUNT(*) FILTER (WHERE t.task_stat_cd <> 'CANCELLED'), 0), 1)
+             AS onboarding_completion_rate_pct
+      FROM hr_gold.fct_onb_task t
+      JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
+      WHERE e.emp_stat_cd = 'ACTIVE'
+    golden: {onboarding_completion_rate_pct: 91}
+    traps:
+      - name: counts cancelled tasks in the denominator
+        why: Cancelled tasks can never be completed, so they understate the rate.
+        sql: |
+          SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE t.task_stat_cd = 'COMPLETED') / NULLIF(COUNT(*), 0), 1)
+                 AS onboarding_completion_rate_pct
+          FROM hr_gold.fct_onb_task t
+
+  - name: Overdue Onboarding Tasks by System
+    term: Onboarding Task
+    unit: tasks
+    description: Pending onboarding tasks past their due date, by owning system. Shows where new hires get stuck.
+    sql: |
+      SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks
+      FROM hr_gold.fct_onb_task t
+      JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
+      WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE
+      GROUP BY t.sys_src_cd
+      ORDER BY overdue_tasks DESC, t.sys_src_cd
+    golden_rows: [{sys_src_cd: IDP, overdue_tasks: 11}, {sys_src_cd: ITSM, overdue_tasks: 5}, {sys_src_cd: LMS, overdue_tasks: 4}, {sys_src_cd: HRIS, overdue_tasks: 2}]
+    traps:
+      - name: filters on a status value that does not exist
+        why: Overdue is derived from PENDING and due_dt; no row has task_stat_cd = 'OVERDUE'.
+        sql: |
+          SELECT COUNT(*) AS overdue_tasks FROM hr_gold.fct_onb_task t WHERE t.task_stat_cd = 'OVERDUE'
+        compare_to: |
+          SELECT COUNT(*) AS overdue_tasks
+          FROM hr_gold.fct_onb_task t JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
+          WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE
+
+  - name: Mandatory Training Compliance Rate
+    term: Learning Enrollment
+    unit: percent
+    description: Share of mandatory course enrollments fully completed, for active employees.
+    sql: |
+      SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE l.cmpl_pct = 100) / NULLIF(COUNT(*), 0), 1)
+             AS mandatory_training_compliance_pct
+      FROM hr_gold.fct_lms_enrl l
+      JOIN hr_gold.dim_emp_mstr e ON e.emp_id = l.emp_id
+      WHERE e.emp_stat_cd = 'ACTIVE' AND l.is_mand_flg
+    golden: {mandatory_training_compliance_pct: 82.1}
+    traps:
+      - name: includes elective courses and former employees
+        why: Electives are optional and terminated employees are out of the compliance population.
+        sql: |
+          SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE l.cmpl_pct = 100) / NULLIF(COUNT(*), 0), 1)
+                 AS mandatory_training_compliance_pct
+          FROM hr_gold.fct_lms_enrl l
+
+  - name: Overdue Mandatory Courses
+    term: Learning Enrollment
+    unit: enrollments
+    description: Mandatory course enrollments not yet complete and past their due date, for active employees.
+    sql: |
+      SELECT COUNT(*) AS overdue_mandatory_courses
+      FROM hr_gold.fct_lms_enrl l
+      JOIN hr_gold.dim_emp_mstr e ON e.emp_id = l.emp_id
+      WHERE e.emp_stat_cd = 'ACTIVE' AND l.is_mand_flg AND l.cmpl_pct < 100 AND l.due_dt < CURRENT_DATE
+    golden: {overdue_mandatory_courses: 217}
+
+  - name: Remaining Vacation Days
+    term: Leave Balance
+    unit: days
+    description: Average vacation days still available per active employee this year (accrued minus used).
+    sql: |
+      SELECT ROUND(AVG(b.accr_days - b.used_days), 1) AS avg_remaining_vacation_days
+      FROM hr_gold.fct_pto_bal b
+      JOIN hr_gold.dim_emp_mstr e ON e.emp_id = b.emp_id
+      WHERE e.emp_stat_cd = 'ACTIVE' AND b.pto_typ_cd = 'VACATION'
+        AND b.bal_yr = EXTRACT(YEAR FROM CURRENT_DATE)
+    golden: {avg_remaining_vacation_days: 12.5}

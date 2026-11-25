@@ -1,0 +1,17 @@
+Auto Ontology Accelerator
+Copyright 2026 Saurabh Srivastava
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project is an independent, community add-on. It is not affiliated with,
+sponsored by, or endorsed by NVIDIA Corporation. "NVIDIA" and "Auto Ontology"
+are trademarks of NVIDIA Corporation.
+
+NVIDIA Auto Ontology (https://github.com/NVIDIA/auto-ontology, Apache-2.0) is
+downloaded onto the user's machine by scripts/setup.ps1 at the commit recorded
+in upstream.lock. No part of it is copied into or redistributed by this
+repository.
+
+All data in synthetic-data/ is generated and fictional. "Meridian Software" and
+every person, account, campaign and e-mail address in it are invented; any
+resemblance to real organizations or people is coincidental.

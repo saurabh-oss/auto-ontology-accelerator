@@ -1,0 +1,37 @@
+# CLAUDE.md — Auto Ontology Accelerator
+
+## Project Purpose
+This repository (`auto-ontology-accelerator`) is an enterprise boilerplate and Proof of Concept (POC) built **on top of** `NVIDIA/auto-ontology` (kept cleanly in `./upstream/auto-ontology` without forking). It is published as open source under the GitHub account **Saurabh-OSS**.
+
+## Core Architectural Rules (Do Not Violate)
+1. **Never modify files inside `./upstream/auto-ontology`:** Treat NVIDIA's framework as an immutable upstream dependency, cloned by `scripts/setup.ps1` at the commit in `upstream.lock` and git-ignored. All custom features belong in `./mcp-gateway`, `./semantic-packs`, `./synthetic-data`, `./agents`, `./policies`, `./tools` or `./scripts`. Upstream behaviour is changed only through `docker-compose.accelerator.yml` (the overlay) and `.env`.
+2. **Zero Semantic Drift:** Core KPI math (ROAS, CAC, Onboarding Completion) must be explicitly defined in `./semantic-packs/*.yaml` as complete, runnable SQL with a golden value, rather than left to LLM guesswork. After changing a pack or the synthetic data, run `scripts/verify_packs.ps1`; it must pass.
+3. **Mandatory Identity Passthrough:** Every request routed through `./mcp-gateway/app.py` must enforce the `x-auto-ontology-user-id` header and reject anonymous/super-admin bypass attempts. Concretely: the header is a *declaration* that must match an identity upstream has verified from the caller's credential (OAuth sign-in or a registered agent API token). Never trust the header, or any client-sent role header, on its own; never forward a client-supplied `x-auto-ontology-user-id` upstream; never give the gateway or an agent an admin credential.
+4. **Policy-in-the-Loop Autonomy:** Autonomous agent actions (e.g., campaign budget shifts) must pass programmatic FinOps/threshold checks before execution and escalate exceptions to human approval. The checks live in `mcp-gateway/policy.py` and `policies/*.yaml`, not in agent code and not in a model prompt. An agent must not split or reshape an action to get under a threshold.
+5. **Windows Compatibility:** Ensure all helper scripts in `./scripts/` maintain PowerShell (`.ps1`) support (Windows PowerShell 5.1 syntax) with proper line endings and Docker Desktop volume compatibility. Files that run inside containers (`*.sh`, `*.sql`, `*.py`, `*.yaml`) must stay LF; `.gitattributes` enforces this.
+
+## Facts about upstream worth knowing before changing anything
+- Upstream's compose file does **not** start its MCP server; the overlay does.
+- MCP accepts OAuth sign-in tokens only. Unattended agents use API tokens on the REST route `POST /api/chat/completions`.
+- Upstream has two roles: `admin` and `viewer`. Policy roles such as `marketing_agent` exist only in the gateway's agent registry.
+- The MCP tools are `ask_question`, `check_answerable`, `check_readiness`, `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`, `get_sql_attribute`, `describe_table`. `retrieve` / `run_sql` / `submit` are internal steps of the answering agent, not callable tools.
+- Compose resolves every relative path in the overlay against `upstream/auto-ontology/`, the directory of the first `-f` file.
+
+## Commands
+| Task | Command |
+| --- | --- |
+| First-time setup (clone upstream, generate `.env`) | `.\scripts\setup.ps1` |
+| Build and start everything | `.\scripts\stack.ps1 up` |
+| Status / logs | `.\scripts\stack.ps1 ps` · `.\scripts\stack.ps1 logs aoa-gateway` |
+| Configure a running stack | `.\scripts\bootstrap.ps1` |
+| Verify KPI packs (no model key needed) | `.\scripts\verify_packs.ps1` |
+| Gateway tests | `docker run --rm -v "${PWD}/mcp-gateway:/src:ro" python:3.12-slim sh -c "cp -r /src /t && cd /t && pip install -q -r requirements-dev.txt && pytest -q"` |
+| Run the sample agent | `.\scripts\run_agent.ps1 -Evidence certified-sql` |
+| Regenerate the synthetic warehouse | `.\scripts\stack.ps1 reseed` |
+
+Do not claim a capability in `README.md` that is not implemented and tested; record open items in `docs/GAPS.md` instead.
+
+## Common Developer Tasks for Claude Code
+- Add a new synthetic industry dataset in `./synthetic-data/` and corresponding KPI pack in `./semantic-packs/`.
+- Extend `./mcp-gateway/app.py` with OpenTelemetry tracing, token-budget tracking, or Databricks Unity Catalog token exchange.
+- Build a Hire-to-Retire employee concierge agent in `./agents/` combining analytical queries with mock Workday/ServiceNow MCP action tools.

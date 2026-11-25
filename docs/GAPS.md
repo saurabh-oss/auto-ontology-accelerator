@@ -1,0 +1,72 @@
+# Gap analysis and roadmap
+
+The first version of this repository was scaffolded from a design conversation before anyone had read the upstream code. This page records where that scaffold and the upstream project disagreed, what has been corrected, and what is still open. It is kept so that the reasoning behind the current design is not lost and so that open items are not mistaken for finished ones.
+
+Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit in [`upstream.lock`](../upstream.lock).
+
+## 1. Scaffold assumptions that upstream contradicts
+
+| # | The scaffold assumed | What upstream actually does | Resolution |
+| --- | --- | --- | --- |
+| 1 | Upstream's compose file starts an MCP server on port 3003 | It ships an MCP package and image but does not compose it; its compose starts Postgres, pgAdmin, backend, ingestion, two migration jobs and the web app | The overlay adds the MCP service, built from upstream's own `mcp/` |
+| 2 | `x-auto-ontology-user-id` is how a caller identifies itself to MCP | It is an internal header the web app sets for the backend, which trusts it blindly. MCP identity comes from an OAuth sign-in | Gateway verifies identity against upstream and treats the header as a declaration that must match. See [ARCHITECTURE.md](ARCHITECTURE.md#the-trust-model) |
+| 3 | A gateway that requires the header "enforces identity passthrough" | The original proxy accepted any value, so anyone could claim to be anyone; with enforcement off it forwarded `anonymous@local` | Rewritten; anonymous, mismatched and admin identities are refused and audited |
+| 4 | The MCP response is JSON | MCP streamable HTTP answers with server-sent events and session headers; the original proxy called `.json()` on it and dropped headers, so no MCP client could have completed a handshake | Streaming pass-through that preserves status and headers |
+| 5 | OAuth discovery needs nothing from a proxy | Clients fetch resource metadata from the MCP origin and are sent to the authorization server it names; behind a proxy that is an in-network address a browser cannot reach | Gateway relays the metadata and rewrites the authorization-server address |
+| 6 | A 3-line `.env` is enough | Upstream requires about fifteen settings, including `AUTH_SECRET`, `APP_URL`, Postgres settings, a source connection string and explicit embedding/rerank models; containers also read `.env` from inside the upstream folder | Complete `.env.example`; setup generates secrets; overlay redirects `env_file` so nothing is written inside `upstream/` |
+| 7 | Semantic packs can be imported through Settings → Import / Export | Upstream imports its own model format or Apache Ossie YAML, not the invented pack format | Packs are applied through the public SQL-attribute API by the bootstrap. Ossie export of packs is open (item R4) |
+| 8 | Tools are `retrieve`, `run_sql`, `submit` | Those are the answering agent's internal steps. The MCP tools are `ask_question`, `check_answerable`, `check_readiness`, `search_terms`, `get_term`, and four more | Docs and the tool-budget logic use the real names |
+| 9 | Agents can be given roles such as `marketing_analyst` by header | Upstream has exactly two roles, `admin` and `viewer` | Client-sent role headers are stripped. Policy roles are assigned by the gateway's agent registry |
+| 10 | Synthetic data loads into the `postgres` database with the superuser | Upstream keeps its own state in the `auto_ontology` database and reaches sources through connection strings | Separate `enterprise_dw` database, reached with a `SELECT`-only role |
+
+## 2. Defects in the scaffold itself
+
+| Area | Problem | Status |
+| --- | --- | --- |
+| KPI packs | `TrueROAS` referenced an undefined alias; `BudgetUtilizationPct` referenced another metric by name, which is not SQL; CAC was promised in the README and never defined | Fixed: every metric is complete SQL, verified against golden values |
+| Synthetic data | 4 campaigns, 8 spend rows, 3 employees: too small to show fan-out or to make a diagnostic meaningful; hard-coded dates that go stale | Fixed: about 22,000 rows, deterministic, dates relative to today, seeded incidents |
+| Data loading | Piped through PowerShell 5.1, which re-encodes text and can corrupt non-ASCII SQL; a separate manual step | Fixed: one-shot container job, runs automatically on `up` |
+| FinOps | Counter incremented on every HTTP request including handshakes, never reset, and `MAX_AUTONOMOUS_BUDGET_SHIFT_USD` was read and never used | Fixed: sliding window on real tool calls; action thresholds moved to `policies/` and enforced |
+| PII | README claimed the gateway masks PII; no such code existed | Fixed for e-mail addresses; see limits below |
+| Agent | Printed hard-coded "results"; never called MCP; enforced its own threshold in its own code | Fixed: queries through the gateway as a non-admin identity, policy decided by the gateway |
+| Ports | Fixed host ports 3000/3001/3002/5432/8080 collide with common local services, and upstream publishes the unauthenticated backend ports | Fixed: free ports chosen at setup, loopback-only, backend ports unpublished |
+| Reproducibility | `git pull` of upstream's moving `main`; exact-pinned Python packages with no wheels for current Python | Fixed: upstream pinned by commit; bounded version ranges; tools run in a container |
+| Repository hygiene | No license, no `.gitignore` (so `.env` would have been committed), no tests | Fixed: Apache-2.0, NOTICE, ignore rules, gateway test suite, pack verifier |
+| Naming | Sample data and docs named a real company and used look-alike e-mail domains | Fixed: fictional company, reserved `.example` domains |
+
+## 3. Open items
+
+Ordered by how much each one limits what the repository can honestly claim.
+
+**R1. End-to-end run with a model key.** Semantic compilation, question answering through the gateway, and applying packs as SQL attributes all need a model endpoint. The pieces that do not need one are tested; see the status table in the [README](../README.md#what-has-been-verified). `tools/bootstrap.py` `apply_packs` and the agent's `ontology` evidence mode are written against upstream's documented API and have not been exercised against a compiled ontology.
+
+**R2. Per-user data access.** Every query runs as the single `aoa_reader` role, so row- and column-level rules in the source cannot differ by user. Upstream's roles gate features, not data. For sensitive domains such as HR this is the main gap between demo and production. Upstream has zones and per-connection SSO federation hooks that need evaluating.
+
+**R3. MCP sign-in through the gateway with a real client.** Discovery rewriting and the `401` challenge are unit-tested. The full browser flow with Claude Code, Cursor or Claude Desktop pointed at the gateway has not been run.
+
+**R4. Single source of truth for KPI definitions.** Packs are hand-written. The intended direction is to generate them from the platform's governed metric layer and to export them as Apache Ossie YAML, the interchange format upstream supports.
+
+**R5. Real cost budgets.** Budgets count calls. Token and warehouse-credit accounting need signals upstream does not expose per question today.
+
+**R6. Shared state.** Budgets, daily policy totals and identity caches are in process memory.
+
+**R7. Broader redaction.** Only e-mail patterns are masked at the gateway. Upstream's PII tags are not yet used to drive masking.
+
+**R8. Hire-to-retire concierge.** The analytical side exists (`hr_gold`, the employee-experience pack). Mock action tools for HR and IT systems, a routing agent, and confirmation for high-stakes actions are not built.
+
+**R9. Approval workflow.** Escalations are appended to `var/agent/pending_approvals.jsonl`. Nothing consumes them.
+
+**R10. Observability.** Structured audit lines exist; OpenTelemetry traces and metrics do not.
+
+**R11. Non-Windows helper scripts.** The compose overlay and containers are platform-neutral; the convenience scripts are PowerShell only.
+
+**R12. CI.** The gateway tests and pack verifier run locally in containers; no workflow runs them on push.
+
+## 4. Claims from the original research that still need checking
+
+The design conversation that led to this repository contained statements about third-party products that this repository does not depend on and that have not been verified here. Treat them as leads, not facts, before repeating them:
+
+- that a specific warehouse vendor's catalog exposes its metric definitions for Auto Ontology to ingest as certified KPIs
+- that a second Spark engine can read and write the same governed tables with no copy, and the stated limits of that federation
+- the name and backing of the semantic-model interchange standard (upstream documents **Apache Ossie**)
+- that Auto Ontology "auto-generates 90%" of an ontology. Upstream makes no such claim; it publishes benchmark standings instead

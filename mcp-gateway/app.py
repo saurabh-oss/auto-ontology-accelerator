@@ -1,0 +1,350 @@
+"""Auto Ontology Accelerator - guardrail gateway.
+
+The single door agents use to reach NVIDIA Auto Ontology. It sits in front of
+upstream's MCP server and a small read-only slice of its REST API and adds what
+upstream leaves to the deployer:
+
+  identity   every request carries a credential upstream has verified, plus an
+             ``x-auto-ontology-user-id`` declaration that must match it;
+             anonymous, mismatched and administrative callers are refused
+  budget     per-identity sliding-window caps on tool calls and on questions
+  surface    optional MCP tool allow-list; REST limited to read operations
+  redaction  e-mail addresses masked in everything that leaves
+  policy     deterministic approve / escalate / deny for autonomous actions
+  audit      one JSON line per decision
+
+Upstream is never modified; this process only proxies to it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
+
+from guardrails import (
+    IDENTITY_HEADER,
+    AgentRegistry,
+    AuditLog,
+    BudgetLedger,
+    Caller,
+    GuardrailError,
+    IdentityResolver,
+    LineRedactor,
+    Settings,
+    redact,
+)
+from policy import PolicyEngine
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("aoa.gateway")
+
+# MCP tool / REST route that runs upstream's full multi-call LLM agent.
+QUESTION_TOOLS = {"ask_question"}
+
+# The only REST operations reachable through the gateway. All read; writes to the
+# ontology are an administrative act done in the upstream UI, not by agents.
+REST_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
+    ("POST", re.compile(r"^/api/chat/completions$"), "question"),
+    ("POST", re.compile(r"^/api/question-entity-coverage$"), "call"),
+    ("GET", re.compile(r"^/api/semantic-compilation/status$"), "free"),
+    ("GET", re.compile(r"^/api/terms(/[\w-]+(/(sql-attributes|column-attributes))?)?$"), "call"),
+    ("GET", re.compile(r"^/api/sql-attributes/[\w-]+$"), "call"),
+]
+
+_HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
+    "transfer-encoding", "upgrade", "content-length", "content-encoding",
+}
+# Never forwarded: transport headers, plus anything a client could use to assert
+# an identity or role that upstream might believe.
+_DROP_REQUEST = {"host", "content-length", "connection", "accept-encoding", IDENTITY_HEADER}
+
+
+def create_app(
+    settings: Settings | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    """Build the gateway. ``transport`` is a seam for tests."""
+    cfg = settings or Settings.from_env()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        client = httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(connect=10.0, read=900.0, write=60.0, pool=10.0),
+            follow_redirects=False,
+        )
+        app.state.client = client
+        app.state.identity = IdentityResolver(
+            client, cfg.upstream_api_url, AgentRegistry(cfg.agent_registry),
+            cfg.blocked_identities, cfg.enforce_identity_header,
+        )
+        app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions)
+        app.state.policy = PolicyEngine(cfg.policy_dir)
+        app.state.audit = AuditLog(cfg.audit_log)
+        logger.info(
+            "gateway up: mcp=%s api=%s enforce_identity_header=%s redact_pii=%s",
+            cfg.upstream_mcp_url, cfg.upstream_api_url, cfg.enforce_identity_header, cfg.redact_pii,
+        )
+        try:
+            yield
+        finally:
+            await client.aclose()
+
+    app = FastAPI(
+        title="Auto Ontology Accelerator - Guardrail Gateway",
+        version="0.2.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    # -- helpers -------------------------------------------------------------
+    def challenge_header() -> str:
+        return f'Bearer resource_metadata="{cfg.public_gateway_url}/.well-known/oauth-protected-resource/mcp"'
+
+    def refuse(request: Request, err: GuardrailError, route: str, caller: Caller | None = None) -> JSONResponse:
+        app.state.audit.write(
+            request_id=request.state.request_id, route=route, method=request.method,
+            identity=caller.identity if caller else None, decision="deny", reason=err.code, status=err.status,
+        )
+        headers = {"x-aoa-request-id": request.state.request_id}
+        if err.challenge:
+            headers["www-authenticate"] = challenge_header()
+        return JSONResponse({"error": err.code, "detail": err.message}, status_code=err.status, headers=headers)
+
+    def forward_headers(request: Request, caller: Caller) -> dict[str, str]:
+        headers = {
+            k: v for k, v in request.headers.items()
+            if k.lower() not in _DROP_REQUEST and not k.lower().startswith("x-agent-")
+        }
+        # Ask for an uncompressed body so redaction can read it.
+        headers["accept-encoding"] = "identity"
+        headers["x-aoa-request-id"] = request.state.request_id
+        headers["x-aoa-verified-identity"] = caller.identity
+        return headers
+
+    async def proxy(
+        request: Request, caller: Caller, url: str, body: bytes, route: str, extra_audit: dict[str, Any]
+    ) -> Response:
+        started = time.monotonic()
+        upstream_request = app.state.client.build_request(
+            request.method, url, params=request.query_params,
+            headers=forward_headers(request, caller), content=body,
+        )
+        try:
+            upstream = await app.state.client.send(upstream_request, stream=True)
+        except httpx.RequestError as exc:
+            return refuse(
+                request, GuardrailError(502, "upstream_unreachable", f"Upstream is unreachable: {type(exc).__name__}."),
+                route, caller,
+            )
+
+        headers = {k: v for k, v in upstream.headers.items() if k.lower() not in _HOP_BY_HOP}
+        headers["x-aoa-request-id"] = request.state.request_id
+        app.state.audit.write(
+            request_id=request.state.request_id, route=route, method=request.method, identity=caller.identity,
+            credential=caller.credential, decision="allow", status=upstream.status_code,
+            latency_ms=round((time.monotonic() - started) * 1000), **extra_audit,
+        )
+
+        async def body_stream() -> AsyncIterator[bytes]:
+            redactor = LineRedactor() if cfg.redact_pii else None
+            async for chunk in upstream.aiter_raw():
+                if redactor is None:
+                    yield chunk
+                else:
+                    out = redactor.feed(chunk)
+                    if out:
+                        yield out
+            if redactor is not None:
+                tail = redactor.flush()
+                if tail:
+                    yield tail
+
+        return StreamingResponse(
+            body_stream(), status_code=upstream.status_code, headers=headers,
+            background=BackgroundTask(upstream.aclose),
+        )
+
+    @app.middleware("http")
+    async def request_id(request: Request, call_next):  # type: ignore[no-untyped-def]
+        request.state.request_id = uuid.uuid4().hex[:16]
+        return await call_next(request)
+
+    # -- unauthenticated: liveness and OAuth discovery ------------------------
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "enforce_identity_header": cfg.enforce_identity_header,
+            "redact_pii": cfg.redact_pii,
+            "budget": {
+                "window_seconds": cfg.budget_window_s,
+                "max_tool_calls": cfg.max_tool_calls,
+                "max_questions": cfg.max_questions,
+            },
+            "policy_version": app.state.policy.version,
+        }
+
+    @app.get("/ready")
+    async def ready() -> JSONResponse:
+        checks: dict[str, str] = {}
+        for name, url in (("auto_ontology", cfg.upstream_api_url + "/api/health"), ("mcp", cfg.upstream_mcp_url + "/mcp")):
+            try:
+                response = await app.state.client.get(url, timeout=5.0)
+                # The MCP endpoint answers 401 to an anonymous probe: that is "up".
+                checks[name] = "up" if response.status_code < 500 else f"error {response.status_code}"
+            except httpx.RequestError as exc:
+                checks[name] = f"unreachable ({type(exc).__name__})"
+        ok = all(v == "up" for v in checks.values())
+        return JSONResponse({"ready": ok, "upstreams": checks}, status_code=200 if ok else 503)
+
+    @app.get("/.well-known/oauth-protected-resource")
+    @app.get("/.well-known/oauth-protected-resource/{rest:path}")
+    async def protected_resource_metadata(request: Request) -> Response:
+        """Relay upstream MCP's resource metadata, naming the authorization server
+        by the address a browser can reach rather than the in-network one."""
+        try:
+            upstream = await app.state.client.get(cfg.upstream_mcp_url + request.url.path, timeout=10.0)
+            document = upstream.json()
+        except (httpx.RequestError, ValueError):
+            return JSONResponse({"error": "upstream_unreachable"}, status_code=502)
+        if upstream.status_code != 200 or not isinstance(document, dict):
+            return JSONResponse(document, status_code=upstream.status_code)
+        servers = document.get("authorization_servers")
+        if isinstance(servers, list):
+            document["authorization_servers"] = [
+                cfg.public_app_url + str(s).rstrip("/")[len(cfg.upstream_api_url):]
+                if str(s).rstrip("/").startswith(cfg.upstream_api_url) else s
+                for s in servers
+            ]
+        return JSONResponse(document)
+
+    # -- MCP ------------------------------------------------------------------
+    @app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
+    @app.api_route("/mcp/", methods=["GET", "POST", "DELETE"])
+    async def mcp(request: Request) -> Response:
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+        except GuardrailError as err:
+            return refuse(request, err, "mcp")
+        if caller.credential != "oauth":
+            return refuse(
+                request,
+                GuardrailError(403, "mcp_requires_sign_in", "MCP sessions require a signed-in user. Agents with API tokens use the REST routes."),
+                "mcp", caller,
+            )
+
+        body = await request.body()
+        tools: list[str] = []
+        request_ids: list[Any] = []
+        if request.method == "POST" and body:
+            try:
+                payload = json.loads(body)
+            except ValueError:
+                payload = None
+            for message in payload if isinstance(payload, list) else [payload]:
+                if isinstance(message, dict) and message.get("method") == "tools/call":
+                    tools.append(str((message.get("params") or {}).get("name") or ""))
+                    request_ids.append(message.get("id"))
+
+        if tools:
+            try:
+                blocked = [t for t in tools if cfg.allowed_tools and t.lower() not in cfg.allowed_tools]
+                if blocked:
+                    raise GuardrailError(403, "tool_not_allowed", f"Tool not permitted through this gateway: {', '.join(blocked)}.")
+                app.state.budget.charge(caller.identity, len(tools), sum(t in QUESTION_TOOLS for t in tools))
+            except GuardrailError as err:
+                app.state.audit.write(
+                    request_id=request.state.request_id, route="mcp", method="POST", identity=caller.identity,
+                    decision="deny", reason=err.code, tools=tools,
+                )
+                # Answer in-protocol so the calling model reads the reason as a tool
+                # error instead of seeing a transport failure.
+                errors = [
+                    {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": f"Gateway guardrail: {err.message}"}}
+                    for rid in request_ids
+                ]
+                return JSONResponse(
+                    errors if len(errors) > 1 else errors[0],
+                    headers={"x-aoa-guardrail": err.code, "x-aoa-request-id": request.state.request_id},
+                )
+
+        return await proxy(request, caller, cfg.upstream_mcp_url + "/mcp", body, "mcp", {"tools": tools} if tools else {})
+
+    # -- REST (headless agents) -------------------------------------------------
+    @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def rest(request: Request, path: str) -> Response:
+        route = "/api/" + path
+        caller: Caller | None = None
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+            cost = next((c for m, rx, c in REST_ROUTES if m == request.method and rx.match(route)), None)
+            if cost is None:
+                raise GuardrailError(403, "route_not_exposed", f"{request.method} {route} is not exposed through the gateway.")
+            if cost != "free":
+                app.state.budget.charge(caller.identity, 1, 1 if cost == "question" else 0)
+        except GuardrailError as err:
+            return refuse(request, err, route, caller)
+        return await proxy(request, caller, cfg.upstream_api_url + route, await request.body(), route, {})
+
+    # -- gateway-native: usage and policy ---------------------------------------
+    @app.get("/usage")
+    async def usage(request: Request) -> Response:
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+        except GuardrailError as err:
+            return refuse(request, err, "/usage")
+        return JSONResponse({"identity": caller.identity, **app.state.budget.usage(caller.identity)})
+
+    @app.get("/policy")
+    async def policy_describe(request: Request) -> Response:
+        try:
+            await app.state.identity.resolve(request.headers)
+        except GuardrailError as err:
+            return refuse(request, err, "/policy")
+        return JSONResponse(app.state.policy.describe())
+
+    @app.post("/policy/evaluate")
+    async def policy_evaluate(request: Request) -> Response:
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+        except GuardrailError as err:
+            return refuse(request, err, "/policy/evaluate")
+        try:
+            payload = json.loads(await request.body() or b"{}")
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict) or not isinstance(payload.get("action"), str):
+            return refuse(
+                request, GuardrailError(400, "bad_request", 'Body must be JSON: {"action": "...", "params": {...}}.'),
+                "/policy/evaluate", caller,
+            )
+        params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+        decision = app.state.policy.evaluate(caller.identity, caller.role, payload["action"], params)
+        app.state.audit.write(
+            request_id=request.state.request_id, route="/policy/evaluate", method="POST", identity=caller.identity,
+            role=caller.role, decision=decision.decision, action=decision.action, decision_id=decision.decision_id,
+            reasons=decision.reasons, policy_version=decision.policy_version,
+            # Recorded so an approver can see what was proposed; evidence SQL may
+            # quote literals, so it goes through the same redaction as responses.
+            params=json.loads(redact(json.dumps(params, default=str).encode()).decode()),
+        )
+        return JSONResponse(decision.as_dict(), headers={"x-aoa-request-id": request.state.request_id})
+
+    return app
+
+
+app = create_app()

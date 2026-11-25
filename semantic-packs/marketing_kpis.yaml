@@ -1,0 +1,165 @@
+# Certified marketing KPI pack.
+#
+# One definition per KPI, written as complete, runnable SQL. Nothing here is left
+# for a model to infer: the attribution model, the deal stage that counts as
+# revenue and the grain of every join are all stated.
+#
+# How it is used
+#   verify   scripts/verify_packs.ps1 runs every `sql` against the warehouse and
+#            compares it with `golden` (no NVIDIA key needed). It also runs each
+#            `trap` to prove the wrong-but-plausible query gives a different answer.
+#   apply    scripts/bootstrap.ps1 registers each metric with Auto Ontology as a
+#            SQL attribute under `term`, so agents retrieve this SQL instead of
+#            writing their own.
+#
+# In a real deployment this file mirrors the governed source of truth (for
+# example Unity Catalog metric views) and is regenerated from it, never edited
+# independently of it.
+version: "2.0"
+domain: marketing_attribution
+database: enterprise_dw
+owner: marketing-analytics
+golden_for_history_days: 180
+
+conventions:
+  revenue: "Booked revenue only: deal_stg_cd = 'CLOSED_WON'. PIPELINE rows are forecasts."
+  attribution: "LAST_TOUCH is the certified model. Never sum across attr_mdl_cd."
+  joins: "Spend and conversions are aggregated to campaign grain separately, then joined. Never join the two fact tables row to row."
+
+entities:
+  - name: Campaign
+    table: mktg_gold.dim_cmpgn_mstr
+    primary_key: [cmpgn_id]
+    description: A marketing campaign for one product line, channel and region, with its budget cap.
+    pii_columns: [owner_email]
+  - name: Account
+    table: mktg_gold.dim_acct_mstr
+    primary_key: [acct_id]
+    description: A customer or prospect account.
+    pii_columns: [prim_cntct_nm, prim_cntct_email]
+  - name: Daily Ad Spend
+    table: mktg_gold.fct_ad_spnd_dly
+    primary_key: [spnd_dt, cmpgn_id]
+    description: Paid media impressions, clicks and spend. One row per campaign per day.
+  - name: Attributed Conversion
+    table: mktg_gold.fct_crm_conv
+    primary_key: [conv_id]
+    description: Deal revenue credited to campaigns. One row per deal, per attribution model, per credited campaign.
+
+metrics:
+  - name: Total Ad Spend
+    term: Daily Ad Spend
+    unit: USD
+    description: Total paid media spend in USD.
+    sql: |
+      SELECT SUM(s.spnd_amt_usd) AS total_ad_spend_usd
+      FROM mktg_gold.fct_ad_spnd_dly s
+    golden: {total_ad_spend_usd: 5905045.98}
+
+  - name: Attributed Revenue
+    term: Attributed Conversion
+    unit: USD
+    description: Booked (closed-won) revenue credited to campaigns under the certified last-touch model.
+    sql: |
+      SELECT SUM(c.attr_rev_usd) AS attributed_revenue_usd
+      FROM mktg_gold.fct_crm_conv c
+      WHERE c.attr_mdl_cd = 'LAST_TOUCH' AND c.deal_stg_cd = 'CLOSED_WON'
+    golden: {attributed_revenue_usd: 20238252.1}
+    traps:
+      - name: sums both attribution models and forecast pipeline
+        why: Every deal is stored under LAST_TOUCH and MULTI_TOUCH, and PIPELINE rows are forecasts.
+        sql: |
+          SELECT SUM(c.attr_rev_usd) AS attributed_revenue_usd
+          FROM mktg_gold.fct_crm_conv c
+
+  - name: True ROAS
+    term: Campaign
+    unit: ratio
+    description: >-
+      Return on ad spend: booked last-touch revenue divided by ad spend. Each fact
+      is aggregated to campaign grain before the division, so neither side is
+      multiplied by the other's row count.
+    sql: |
+      SELECT SUM(r.rev) / NULLIF(SUM(s.spend), 0) AS true_roas
+      FROM mktg_gold.dim_cmpgn_mstr m
+      LEFT JOIN (SELECT cmpgn_id, SUM(spnd_amt_usd) AS spend
+                 FROM mktg_gold.fct_ad_spnd_dly GROUP BY cmpgn_id) s ON s.cmpgn_id = m.cmpgn_id
+      LEFT JOIN (SELECT cmpgn_id, SUM(attr_rev_usd) AS rev
+                 FROM mktg_gold.fct_crm_conv
+                 WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON'
+                 GROUP BY cmpgn_id) r ON r.cmpgn_id = m.cmpgn_id
+    golden: {true_roas: 3.4273}
+    traps:
+      - name: joins daily spend to conversions row by row
+        why: Each conversion row repeats once per spend day and each spend row once per conversion (fan-out).
+        sql: |
+          SELECT SUM(c.attr_rev_usd) / NULLIF(SUM(s.spnd_amt_usd), 0) AS true_roas
+          FROM mktg_gold.fct_ad_spnd_dly s
+          JOIN mktg_gold.fct_crm_conv c ON c.cmpgn_id = s.cmpgn_id
+          WHERE c.attr_mdl_cd = 'LAST_TOUCH' AND c.deal_stg_cd = 'CLOSED_WON'
+            AND s.cmpgn_id = 'CMP-1005'
+        compare_to: |
+          SELECT (SELECT SUM(attr_rev_usd) FROM mktg_gold.fct_crm_conv
+                  WHERE cmpgn_id = 'CMP-1005' AND attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON')
+               / (SELECT SUM(spnd_amt_usd) FROM mktg_gold.fct_ad_spnd_dly WHERE cmpgn_id = 'CMP-1005') AS true_roas
+
+  - name: Customer Acquisition Cost
+    term: Campaign
+    unit: USD
+    description: >-
+      Ad spend divided by the number of distinct new customers won (closed-won,
+      last-touch, is_new_cust_flg). An account won twice counts once.
+    sql: |
+      SELECT (SELECT SUM(spnd_amt_usd) FROM mktg_gold.fct_ad_spnd_dly)
+           / NULLIF((SELECT COUNT(DISTINCT acct_id) FROM mktg_gold.fct_crm_conv
+                     WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' AND is_new_cust_flg), 0)
+             AS customer_acquisition_cost_usd
+    golden: {customer_acquisition_cost_usd: 6898.4182}
+
+  - name: Budget Utilization
+    term: Campaign
+    unit: percent
+    description: Share of a campaign's budget cap already spent. Above 100 means the campaign is over its cap.
+    sql: |
+      SELECT m.cmpgn_id, ROUND(100.0 * s.spend / NULLIF(m.bdgt_cap_usd, 0), 1) AS budget_utilization_pct
+      FROM mktg_gold.dim_cmpgn_mstr m
+      JOIN (SELECT cmpgn_id, SUM(spnd_amt_usd) AS spend
+            FROM mktg_gold.fct_ad_spnd_dly GROUP BY cmpgn_id) s ON s.cmpgn_id = m.cmpgn_id
+      WHERE s.spend > m.bdgt_cap_usd
+      ORDER BY 2 DESC
+    golden_rows: [{cmpgn_id: CMP-1016, budget_utilization_pct: 117.4}]
+
+  - name: Inefficient Spend Ramp
+    term: Campaign
+    unit: campaigns
+    description: >-
+      Campaigns whose average daily spend over the trailing 14 days is at least 1.5
+      times their earlier daily average while booked last-touch ROAS fell below half
+      of its earlier level: more money in, much less back. Both conditions are
+      required; ROAS alone is too noisy over 14 days for low-volume campaigns. This
+      is the diagnostic agent's anomaly test.
+    sql: |
+      WITH s AS (
+        SELECT cmpgn_id,
+               SUM(spnd_amt_usd) FILTER (WHERE spnd_dt >= CURRENT_DATE - 14) AS spend_recent,
+               SUM(spnd_amt_usd) FILTER (WHERE spnd_dt <  CURRENT_DATE - 14) AS spend_prior,
+               COUNT(*) FILTER (WHERE spnd_dt >= CURRENT_DATE - 14) AS days_recent,
+               COUNT(*) FILTER (WHERE spnd_dt <  CURRENT_DATE - 14) AS days_prior
+        FROM mktg_gold.fct_ad_spnd_dly GROUP BY cmpgn_id),
+      r AS (
+        SELECT cmpgn_id,
+               SUM(attr_rev_usd) FILTER (WHERE conv_dt >= CURRENT_DATE - 14) AS rev_recent,
+               SUM(attr_rev_usd) FILTER (WHERE conv_dt <  CURRENT_DATE - 14) AS rev_prior
+        FROM mktg_gold.fct_crm_conv
+        WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY cmpgn_id)
+      SELECT s.cmpgn_id,
+             ROUND(COALESCE(r.rev_recent, 0) / NULLIF(s.spend_recent, 0), 2) AS roas_recent,
+             ROUND(r.rev_prior / NULLIF(s.spend_prior, 0), 2) AS roas_prior,
+             ROUND(s.spend_recent / NULLIF(s.days_recent, 0), 2) AS daily_spend_recent_usd,
+             ROUND(s.spend_prior / NULLIF(s.days_prior, 0), 2) AS daily_spend_prior_usd
+      FROM s JOIN r USING (cmpgn_id)
+      WHERE s.days_recent > 0 AND s.days_prior > 0
+        AND s.spend_recent / s.days_recent >= 1.5 * s.spend_prior / s.days_prior
+        AND COALESCE(r.rev_recent, 0) / NULLIF(s.spend_recent, 0) < 0.5 * r.rev_prior / NULLIF(s.spend_prior, 0)
+      ORDER BY roas_recent
+    golden_rows: [{cmpgn_id: CMP-1005, roas_recent: 0.12, roas_prior: 4.05, daily_spend_recent_usd: 1407.76, daily_spend_prior_usd: 785.32}]

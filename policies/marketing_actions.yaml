@@ -1,0 +1,36 @@
+# Policy-in-the-loop bounds for autonomous marketing actions.
+#
+# Evaluated by mcp-gateway/policy.py - deterministic code, not a model. An agent
+# submits a proposal to POST /policy/evaluate and receives AUTO_EXECUTE,
+# ESCALATE (a human must approve) or DENY. Change a number here and the gateway
+# picks it up on the next request; every decision records this file's hash.
+#
+# These values are illustrative defaults for the demo, not recommendations.
+version: 1
+
+actions:
+  campaign_budget_shift:
+    kind: budget_shift
+    description: Move budget from one campaign to another.
+    allowed_roles: [marketing_agent]
+    required_fields:
+      [source_campaign, target_campaign, shift_amount_usd, source_budget_usd, confidence_score, rationale]
+    auto_execute:
+      max_shift_usd: 5000                    # per action
+      max_shift_pct_of_source_budget: 10     # of the source campaign's budget cap
+      max_daily_total_usd: 15000             # per agent identity, per UTC day
+      min_confidence: 0.95
+      require_evidence_sql: true             # the SQL behind the diagnosis must be attached
+      escalate_if_pii_segment: true
+    escalate_to: marketing-ops-approvers
+
+  campaign_pause:
+    kind: campaign_pause
+    description: Pause an underperforming campaign.
+    allowed_roles: [marketing_agent]
+    required_fields: [campaign, campaign_daily_spend_usd, confidence_score, rationale]
+    auto_execute:
+      max_campaign_daily_spend_usd: 2500     # bigger campaigns need a human
+      min_confidence: 0.97
+      require_evidence_sql: true
+    escalate_to: marketing-ops-approvers

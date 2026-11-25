@@ -1,0 +1,6 @@
+upstream
+.git
+var
+.env
+.venv
+**/__pycache__

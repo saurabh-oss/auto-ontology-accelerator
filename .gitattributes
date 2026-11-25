@@ -1,0 +1,13 @@
+# Files that run inside Linux containers must keep LF even on a Windows checkout;
+# a CRLF shell script fails with "bad interpreter" and CRLF SQL breaks psql \-commands.
+*            text=auto
+*.sh         text eol=lf
+*.sql        text eol=lf
+*.py         text eol=lf
+*.yml        text eol=lf
+*.yaml       text eol=lf
+Dockerfile   text eol=lf
+*.lock       text eol=lf
+
+# PowerShell scripts are edited and run on Windows.
+*.ps1        text eol=crlf

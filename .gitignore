@@ -1,0 +1,24 @@
+# Secrets and local state
+.env
+.env.*
+!.env.example
+
+# NVIDIA/auto-ontology is cloned here by scripts/setup.ps1 at the commit pinned
+# in upstream.lock. It is a dependency, never vendored into this repository.
+upstream/
+
+# Runtime output
+var/
+*.log
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
