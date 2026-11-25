@@ -17,7 +17,8 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | 7 | Semantic packs can be imported through Settings → Import / Export | Upstream imports its own model format or Apache Ossie YAML, not the invented pack format | Packs are applied through the public SQL-attribute API by the bootstrap. Ossie export of packs is open (item R4) |
 | 8 | Tools are `retrieve`, `run_sql`, `submit` | Those are the answering agent's internal steps. The MCP tools are `ask_question`, `check_answerable`, `check_readiness`, `search_terms`, `get_term`, and four more | Docs and the tool-budget logic use the real names |
 | 9 | Agents can be given roles such as `marketing_analyst` by header | Upstream has exactly two roles, `admin` and `viewer` | Client-sent role headers are stripped. Policy roles are assigned by the gateway's agent registry |
-| 10 | Synthetic data loads into the `postgres` database with the superuser | Upstream keeps its own state in the `auto_ontology` database and reaches sources through connection strings | Separate `enterprise_dw` database, reached with a `SELECT`-only role |
+| 10 | Synthetic data loads into the `postgres` database with the superuser | Upstream keeps its own state in the `auto_ontology` database and reaches sources through connections | Separate `enterprise_dw` database, reached with a `SELECT`-only role |
+| 11 | A connection string in `.env` is equivalent to a connection added in the UI | Upstream reads one or the other, and its `check_readiness` tool only recognises managed connections, so an env-only setup always reports "no database connection" | Bootstrap registers the warehouse as a managed connection; `CONNECTION_STRINGS` is left empty |
 
 ## 2. Defects in the scaffold itself
 
@@ -31,6 +32,7 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Agent | Printed hard-coded "results"; never called MCP; enforced its own threshold in its own code | Fixed: queries through the gateway as a non-admin identity, policy decided by the gateway |
 | Ports | Fixed host ports 3000/3001/3002/5432/8080 collide with common local services, and upstream publishes the unauthenticated backend ports | Fixed: free ports chosen at setup, loopback-only, backend ports unpublished |
 | Reproducibility | `git pull` of upstream's moving `main`; exact-pinned Python packages with no wheels for current Python | Fixed: upstream pinned by commit; bounded version ranges; tools run in a container |
+| Windows checkout | Git for Windows converts LF to CRLF by default. Upstream's images embed shell scripts, so a default clone builds images whose containers exit with `entrypoint.sh: No such file or directory` | Fixed: setup clones upstream with `core.autocrlf=false` and repairs an existing clone |
 | Repository hygiene | No license, no `.gitignore` (so `.env` would have been committed), no tests | Fixed: Apache-2.0, NOTICE, ignore rules, gateway test suite, pack verifier |
 | Naming | Sample data and docs named a real company and used look-alike e-mail domains | Fixed: fictional company, reserved `.example` domains |
 
@@ -42,7 +44,7 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R2. Per-user data access.** Every query runs as the single `aoa_reader` role, so row- and column-level rules in the source cannot differ by user. Upstream's roles gate features, not data. For sensitive domains such as HR this is the main gap between demo and production. Upstream has zones and per-connection SSO federation hooks that need evaluating.
 
-**R3. MCP sign-in through the gateway with a real client.** Discovery rewriting and the `401` challenge are unit-tested. The full browser flow with Claude Code, Cursor or Claude Desktop pointed at the gateway has not been run.
+**R3. MCP through the gateway with desktop clients.** The path is proven with a scripted client (`tools/mcp_smoke.py`: discovery, dynamic registration, PKCE, `initialize`, `tools/list`, a tool call). Claude Code, Cursor and Claude Desktop have not been pointed at the gateway yet; each has its own expectations of OAuth discovery and long-lived streams.
 
 **R4. Single source of truth for KPI definitions.** Packs are hand-written. The intended direction is to generate them from the platform's governed metric layer and to export them as Apache Ossie YAML, the interchange format upstream supports.
 
@@ -60,7 +62,7 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R11. Non-Windows helper scripts.** The compose overlay and containers are platform-neutral; the convenience scripts are PowerShell only.
 
-**R12. CI.** The gateway tests and pack verifier run locally in containers; no workflow runs them on push.
+**R12. Integration tests in CI.** The workflow runs the gateway tests and the pack drift check. Nothing in CI starts upstream, so the bootstrap, the MCP smoke test and the agent are only run by hand.
 
 ## 4. Claims from the original research that still need checking
 

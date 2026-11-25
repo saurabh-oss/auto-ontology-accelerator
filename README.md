@@ -54,7 +54,7 @@ notepad .env
 # 3. Build and start everything (first build takes 15-40 minutes; it compiles upstream)
 .\scripts\stack.ps1 up
 
-# 4. Create the agent account, switch on compilation
+# 4. Connect the warehouse, create the agent account, switch on compilation
 .\scripts\bootstrap.ps1
 ```
 
@@ -92,7 +92,27 @@ Every certified metric is run against the warehouse and compared with its golden
 
 The agent finds the two incidents seeded in the data and proposes a budget move for each. The gateway, not the agent, decides:
 
-AGENT_OUTPUT_PLACEHOLDER
+```text
+[Tier 1] diagnosing
+  finding: CMP-1005 ROAS collapsed  4.05 -> 0.12
+  finding: CMP-1016 is over its budget cap (117.4% used)
+
+[Tier 2] 2 proposal(s) submitted to the gateway policy engine
+
+  campaign_budget_shift: $4,357.08  CMP-1005 -> CMP-1039
+    decision:  AUTO_EXECUTE
+      - Within every autonomous bound.
+    -> executed (simulated ad-platform call; see var/agent/executed_actions.jsonl)
+
+  campaign_budget_shift: $29,117.01  CMP-1007 -> CMP-1016
+    decision:  ESCALATE
+      - Shift $29,117.01 exceeds the autonomous cap of $5,000.00.
+      - Shift is 24.3% of the source budget; the autonomous limit is 10%.
+      - Would bring today's autonomous total to $33,474.09; the daily limit is $15,000.00.
+    -> [Tier 3] queued for marketing-ops-approvers (var/agent/pending_approvals.jsonl)
+```
+
+In this mode the agent reads its evidence by running the certified pack SQL with the warehouse's read-only role, so it works before the ontology exists. Identity, policy and audit still go through the gateway.
 
 Change a threshold in [`policies/marketing_actions.yaml`](policies/marketing_actions.yaml) and run it again; the gateway reloads the file and the decision changes.
 
@@ -152,6 +172,8 @@ Cursor (`~/.cursor/mcp.json`):
 
 The header must be the e-mail address you sign in with.
 
+To check the same path without a desktop client, `python tools/mcp_smoke.py` (needs `pip install httpx` on the host) performs the sign-in an MCP client would and calls a tool through the gateway.
+
 ## The synthetic warehouse
 
 A fictional B2B software company, "Meridian Software". Everything is generated and deterministic: every load produces the same numbers, with dates sliding so the data always ends yesterday.
@@ -173,7 +195,22 @@ Column names are deliberately cryptic and undocumented. Auto Ontology reaches th
 
 ## What has been verified
 
-STATUS_TABLE_PLACEHOLDER
+Checked on Windows 11 with Docker Desktop, against the upstream commit in [`upstream.lock`](upstream.lock). No model key was available for this round, so everything that needs a model is listed as not yet run rather than assumed.
+
+| Capability | Status | How |
+| --- | --- | --- |
+| Setup on a machine where ports 3000, 5432 and 8080 are taken | Verified | `setup.ps1` moved all three and generated every secret |
+| Whole stack builds and starts from nothing | Verified | `stack.ps1 destroy`, then `up`: six services healthy, both migrations pass |
+| Warehouse generation is deterministic; source role is read-only | Verified | identical results on Postgres 16 and 17; a `DELETE` as the reader role is refused |
+| Certified KPIs match their golden values; traps give different answers | Verified | `verify_packs.ps1`: 12 metrics and 5 traps |
+| Gateway guardrails | Verified | 34 tests against a fake upstream, plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route |
+| Bootstrap: managed connection, agent account, token, registry | Verified | live, including a re-run on a wiped database |
+| Catalog ingest of the warehouse | Verified | 8 tables, 64 columns catalogued through the read-only role |
+| MCP through the gateway with OAuth sign-in | Verified with a scripted client | [`tools/mcp_smoke.py`](tools/mcp_smoke.py): discovery, client registration, PKCE, `initialize`, `tools/list`, a tool call, budget charged. Desktop clients not yet tried |
+| Policy tiers end to end | Verified | agent in `certified-sql` mode: one `AUTO_EXECUTE`, one `ESCALATE`, both audited |
+| Semantic compilation, embeddings, PII classification | **Not yet run** | needs a model key |
+| Question answering (UI chat, agent in `ontology` mode) | **Not yet run** | the gateway forwards the question and upstream replies that the ontology is not compiled |
+| Registering KPI packs as SQL attributes | **Not yet run** | written against upstream's documented API; needs a compiled ontology |
 
 ## Repository layout
 
@@ -208,6 +245,7 @@ auto-ontology-accelerator/
 ## Troubleshooting
 
 - **The first build fails on a download.** Upstream's images pull several hundred megabytes of dependencies. Run `.\scripts\stack.ps1 up` again; finished layers are cached.
+- **A container exits with `entrypoint.sh: No such file or directory`.** Upstream was cloned with Windows line-ending conversion. `.\scripts\setup.ps1` detects and repairs this; run it, then `.\scripts\stack.ps1 up` to rebuild. Always let the setup script do the clone.
 - **The UI loads without its left navigation.** A stale session cookie. Clear site data for the UI's address and sign in again.
 - **Chat says it cannot answer.** The ontology is not compiled. Check the key in `.env`, then **Settings → Semantic Compilation**.
 - **Changed the key or `.env`.** `.\scripts\stack.ps1 restart`

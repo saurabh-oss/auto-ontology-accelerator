@@ -1,0 +1,55 @@
+name: ci
+
+# Runs the two checks that need neither NVIDIA Auto Ontology nor a model key:
+# the gateway's guardrail tests and the KPI pack drift check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    name: Gateway guardrail tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r mcp-gateway/requirements-dev.txt
+      - run: pytest -q
+        working-directory: mcp-gateway
+
+  packs:
+    name: KPI pack drift check
+    runs-on: ubuntu-latest
+    env:
+      PGPASSWORD: ci-only-postgres
+      AOA_DW_READER_PASSWORD: ci-only-reader
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Postgres
+        run: |
+          docker run -d --name pg -e POSTGRES_PASSWORD="$PGPASSWORD" -p 5432:5432 pgvector/pgvector:pg17
+          # The image starts a temporary server during init, so wait for the real one.
+          for i in $(seq 1 60); do
+            docker logs pg 2>&1 | grep -q "PostgreSQL init process complete" && docker exec pg pg_isready -U postgres -q && break
+            sleep 1
+          done
+      - name: Generate the synthetic warehouse
+        run: |
+          docker run --rm --network container:pg \
+            -e PGHOST=127.0.0.1 -e PGUSER=postgres -e PGPASSWORD -e AOA_DW_READER_PASSWORD \
+            -v "$PWD/synthetic-data:/seed:ro" --entrypoint bash pgvector/pgvector:pg17 /seed/seed.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r tools/requirements.txt
+      - name: Verify certified KPIs against their golden values
+        run: python tools/packs.py verify
+        env:
+          PGHOST: 127.0.0.1

@@ -3,14 +3,16 @@
 Idempotent; safe to re-run at any time.
 
   1. waits for Auto Ontology and signs in as the bootstrap admin
-  2. switches on PII detection and semantic compilation
+  2. switches on PII detection and registers the synthetic warehouse as a
+     connection, using its SELECT-only role (this triggers catalog ingest)
   3. creates a non-admin (viewer) account for the marketing agent, mints its API
      token and registers the token's fingerprint with the gateway
-  4. once the ontology has compiled, registers every certified KPI from
+  4. switches on semantic compilation
+  5. once the ontology has compiled, registers every certified KPI from
      semantic-packs/ as a SQL attribute so agents retrieve that SQL
 
-Steps 2 and 4 need a real NVIDIA key in .env; without one the script still does
-1 and 3 and says what is left.
+Steps 4 and 5 need a real NVIDIA key in .env; without one the script still does
+1 to 3 and says what is left.
 
 Run through the tools container:  .\\scripts\\bootstrap.ps1
 """
@@ -106,6 +108,23 @@ def register_with_gateway(token: str) -> None:
     say(f"registered the token fingerprint with the gateway as role '{AGENT_ROLE}'")
 
 
+def ensure_connection(admin: httpx.Client) -> None:
+    """Register the warehouse as a managed connection, as its read-only role."""
+    database = os.environ.get("AOA_DW_DATABASE", "enterprise_dw")
+    existing = check(admin.get("/api/connections"), "listing connections")
+    if any(c.get("database_name") == database for c in existing.get("data", [])):
+        say(f"connection to '{database}' already registered")
+        return
+    connection = {
+        "type": "postgresql", "host": "postgres", "port": "5432", "database": database,
+        "user": os.environ.get("AOA_DW_READER_USER", "aoa_reader"),
+        "password": os.environ["AOA_DW_READER_PASSWORD"],
+    }
+    tested = check(admin.post("/api/connections/test", json={"connection": connection}), "testing the warehouse connection")
+    check(admin.post("/api/connections", json={"connection": connection}), "registering the warehouse connection")
+    say(f"registered connection to '{database}' as its read-only role")
+
+
 def find_term(admin: httpx.Client, name: str) -> dict[str, Any] | None:
     terms = check(admin.get("/api/terms", params={"query": name, "limit": 25}), f"searching for term '{name}'")["terms"]
     wanted = name.lower()
@@ -160,7 +179,8 @@ def main() -> int:
         say("signed in as the bootstrap admin")
 
         check(admin.put("/api/configurations/pii-detection", json={"enabled": True}), "enabling PII detection")
-        say("PII detection is on (applies at the next catalog ingest)")
+        say("PII detection is on")
+        ensure_connection(admin)
 
         register_with_gateway(ensure_agent(admin))
 

@@ -61,8 +61,19 @@ $env:GIT_TERMINAL_PROMPT = "0"
 if (-not (Test-Path "$upstream/.git")) {
     Write-Step "Cloning NVIDIA/auto-ontology into ./$upstream"
     New-Item -ItemType Directory -Force -Path "upstream" | Out-Null
-    git clone --quiet https://github.com/NVIDIA/auto-ontology.git $upstream
+    # autocrlf=false: Git for Windows defaults to converting LF to CRLF on checkout.
+    # Upstream's images embed shell scripts, and a CRLF shebang makes the container
+    # die with "entrypoint.sh: No such file or directory".
+    git clone --quiet -c core.autocrlf=false https://github.com/NVIDIA/auto-ontology.git $upstream
     if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
+}
+# Repair a clone made before this script existed (or by hand) with CRLF conversion on.
+if ((git -C $upstream config --local --get core.autocrlf) -ne "false") {
+    Write-Step "Re-checking out upstream with LF line endings (core.autocrlf was on)"
+    git -C $upstream config --local core.autocrlf false
+    git -C $upstream rm --cached -r -q .
+    git -C $upstream reset --hard --quiet
+    if ($LASTEXITCODE -ne 0) { throw "Could not normalise line endings in $upstream." }
 }
 $current = (git -C $upstream rev-parse HEAD).Trim()
 if ($current -ne $pin) {
@@ -91,7 +102,6 @@ if ((Test-Path ".env") -and -not $Force) {
     $pgPort = Get-FreePort 5432 $taken;      $taken += $pgPort
     $paPort = Get-FreePort 5050 $taken
 
-    $readerPw = New-Secret 28
     $values = [ordered]@{
         AOA_UI_PORT                  = $uiPort
         AOA_GATEWAY_PORT             = $gwPort
@@ -103,8 +113,7 @@ if ((Test-Path ".env") -and -not $Force) {
         AUTO_ONTOLOGY_ADMIN_PASSWORD = New-Secret 20
         AUTH_SECRET                  = New-Secret 48
         PGADMIN_PASSWORD             = New-Secret 20
-        AOA_DW_READER_PASSWORD       = $readerPw
-        CONNECTION_STRINGS           = "postgresql://aoa_reader:$readerPw@postgres:5432/enterprise_dw"
+        AOA_DW_READER_PASSWORD       = New-Secret 28
     }
     if ($keepKey) { $values["DEFAULT_MODELS_API_KEY"] = $keepKey }
 
