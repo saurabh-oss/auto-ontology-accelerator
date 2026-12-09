@@ -25,7 +25,7 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Area | Problem | Status |
 | --- | --- | --- |
 | KPI packs | `TrueROAS` referenced an undefined alias; `BudgetUtilizationPct` referenced another metric by name, which is not SQL; CAC was promised in the README and never defined | Fixed: every metric is complete SQL, verified against golden values |
-| Synthetic data | 4 campaigns, 8 spend rows, 3 employees: too small to show fan-out or to make a diagnostic meaningful; hard-coded dates that go stale | Fixed: about 22,000 rows, deterministic, dates relative to today, seeded incidents |
+| Synthetic data | 4 campaigns, 8 spend rows, 3 employees: too small to show fan-out or to make a diagnostic meaningful; hard-coded dates that go stale | Fixed: about 24,000 rows, deterministic, dates relative to today, seeded incidents |
 | Data loading | Piped through PowerShell 5.1, which re-encodes text and can corrupt non-ASCII SQL; a separate manual step | Fixed: one-shot container job, runs automatically on `up` |
 | FinOps | Counter incremented on every HTTP request including handshakes, never reset, and `MAX_AUTONOMOUS_BUDGET_SHIFT_USD` was read and never used | Fixed: sliding window on real tool calls; action thresholds moved to `policies/` and enforced |
 | PII | README claimed the gateway masks PII; no such code existed | Fixed for e-mail addresses; see limits below |

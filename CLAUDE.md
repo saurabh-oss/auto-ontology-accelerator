@@ -32,7 +32,7 @@ This repository (`auto-ontology-accelerator`) is an enterprise boilerplate and P
 | Run the sample agent | `.\scripts\run_agent.ps1 -Evidence certified-sql` |
 | Regenerate the synthetic warehouse | `.\scripts\stack.ps1 reseed` |
 
-Do not claim a capability in `README.md` that is not implemented and tested; record open items in `docs/GAPS.md` instead.
+Do not claim a capability in `README.md` that is not implemented and tested; record open items in `docs/GAPS.md` instead. The same applies to the project website in `./site` (plain HTML/CSS/JS, no build step, deployed by `.github/workflows/pages.yml`): every number and response it shows comes from a real run, so update it when the README's verified table changes.
 
 ## Common Developer Tasks for Claude Code
 - Add a new synthetic industry dataset in `./synthetic-data/` and corresponding KPI pack in `./semantic-packs/`.

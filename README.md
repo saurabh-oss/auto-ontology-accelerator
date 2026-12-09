@@ -4,6 +4,8 @@ A governed starting point for building AI agents on top of [NVIDIA Auto Ontology
 
 Auto Ontology builds a semantic layer over your databases and answers questions through it. This repository wraps it, unmodified, with the things a team has to add before letting agents near enterprise data: a realistic dataset to practise on, KPI definitions that are tested rather than trusted, a gateway that controls who may ask what and how much, and a policy check between an agent's recommendation and an action.
 
+**[Project website](https://saurabh-oss.github.io/auto-ontology-accelerator/)** — interactive walkthrough of the traps, the gateway's checks and the policy tiers.
+
 > **Status: proof of concept.** It runs on one machine with Docker. It is not production software. See [what has been verified](#what-has-been-verified) and [`docs/GAPS.md`](docs/GAPS.md).
 >
 > Independent community project; not affiliated with or endorsed by NVIDIA.
@@ -12,7 +14,7 @@ Auto Ontology builds a semantic layer over your databases and answers questions 
 
 | | Upstream Auto Ontology gives you | This repository adds |
 | --- | --- | --- |
-| **Data to learn on** | A sample sales database | A generated marketing and employee-experience warehouse (about 22,000 rows) with the traps real warehouses have: join fan-out, double-counted revenue, forecast mixed with actuals, PII, derived statuses |
+| **Data to learn on** | A sample sales database | A generated marketing and employee-experience warehouse (about 24,000 rows) with the traps real warehouses have: join fan-out, double-counted revenue, forecast mixed with actuals, PII, derived statuses |
 | **KPI definitions** | SQL attributes you certify in the UI | Version-controlled KPI packs: each metric is complete SQL with a golden value, plus the wrong-but-plausible queries it must not be confused with. A verifier fails on drift, with no model involved |
 | **Identity** | Sign-in and two roles (admin, viewer) | A gateway that only passes requests whose declared identity matches a verified one, and never lets an admin account be used for agent traffic |
 | **Cost control** | None per caller | Per-identity budgets on tool calls and on questions |
@@ -230,6 +232,7 @@ auto-ontology-accelerator/
 ├── agents/                          tiered-autonomy marketing diagnostic agent
 ├── tools/                           pack verifier, bootstrap, tools image
 ├── docs/                            ARCHITECTURE.md, GAPS.md
+├── site/                            project website (static; deployed to GitHub Pages)
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
 ```
 
