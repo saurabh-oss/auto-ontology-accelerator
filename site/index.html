@@ -24,6 +24,7 @@
     <span>Auto Ontology <b>Accelerator</b></span>
   </a>
   <nav aria-label="Sections">
+    <a href="#basics">Start here</a>
     <a href="#problem">Problem</a>
     <a href="#architecture">Architecture</a>
     <a href="#gateway">Gateway</a>
@@ -50,7 +51,7 @@
       <p class="lede">A governed starting point for AI agents on <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a>. It adds what a team needs before agents go near enterprise numbers: KPI definitions that are tested, a gateway that checks who is asking, and a policy gate between a recommendation and an action.</p>
       <div class="cta">
         <a class="btn btn-accent" href="#quickstart">Run it in 4 commands <span aria-hidden="true">→</span></a>
-        <a class="btn btn-ghost" href="#problem">See why it exists</a>
+        <a class="btn btn-ghost" href="#basics">New to ontologies? Start here</a>
       </div>
       <ul class="stats" aria-label="Project facts">
         <li><b data-count="24233">24,233</b><span>synthetic rows with real-world traps</span></li>
@@ -63,6 +64,136 @@
     <div class="hero-demo" aria-label="Animated example of the gateway inspecting requests">
       <div class="inspector" id="hero-inspector"></div>
       <p class="caption">Live loop: real responses from the gateway's test run.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ BASICS ============================ -->
+<section class="section section-tint" id="basics">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="kicker">Start here · the idea in plain language</p>
+      <h2>Three things to understand, in order.</h2>
+      <p>What an ontology is, what NVIDIA Auto Ontology does with one, and what this project adds. No background needed. If you already know the first two, skip to <a href="#problem">the problem</a>.</p>
+    </header>
+
+    <!-- 1 · ontology -->
+    <div class="primer">
+      <div class="primer-copy reveal">
+        <span class="step-no">1</span>
+        <h3>What is an ontology?</h3>
+        <p>Data is stored for machines. Tables are called things like <code>fct_crm_conv</code> and columns <code>deal_stg_cd</code>. People ask in business words: <em>revenue</em>, <em>customer</em>, <em>overdue</em>.</p>
+        <p>An <b>ontology</b> is the agreed map between the two: what each business word means, where it lives in the data, how things connect, and how each number is calculated.</p>
+        <p class="analogy"><b>Think of your first week in a new job.</b> You can open every spreadsheet, but you don't know that "active customer" excludes trials, or that revenue only counts once a deal is signed. A colleague who explains that is giving you the company's ontology. An AI agent starts every single question as that new hire.</p>
+      </div>
+      <div class="decoder reveal" id="decoder">
+        <div class="decoder-bar">
+          <span>One real table from this project</span>
+          <button type="button" class="switch" id="decoder-switch" role="switch" aria-checked="false"><i></i><span>Show the ontology</span></button>
+        </div>
+        <div class="decoder-head flip"><div class="face raw"><code>mktg_gold.fct_crm_conv</code></div><div class="face named"><b>Conversion Event</b><small>A deal recorded in the CRM, with its attribution, stage and quality.</small></div></div>
+        <ul class="decoder-rows" id="decoder-rows"></ul>
+        <p class="caption">Names and meanings exactly as Auto Ontology generated them in this project's run (descriptions shortened).</p>
+      </div>
+    </div>
+
+    <div class="six reveal">
+      <p class="six-title">An ontology answers six questions about every piece of data</p>
+      <div class="six-grid">
+        <div><b>What does it mean?</b><span>"Conversion Event" is a deal credited to a campaign.</span></div>
+        <div><b>Where is it?</b><span>It lives in <code>mktg_gold.fct_crm_conv</code>.</span></div>
+        <div><b>What is it connected to?</b><span>Each conversion links to a Campaign and an Account.</span></div>
+        <div><b>How is it calculated?</b><span>ROAS = booked last-touch revenue ÷ ad spend.</span></div>
+        <div><b>Where did it come from?</b><span>Every answer comes back with the SQL that produced it.</span></div>
+        <div><b>Can I trust it?</b><span>Certified by an expert, or still awaiting review.</span></div>
+      </div>
+    </div>
+
+    <!-- real life -->
+    <div class="sub-head reveal">
+      <h3>Why it matters: the same word, different numbers</h3>
+      <p>None of these is a data error. Each is a word whose meaning somebody had to decide, and nobody can guess the decision from the data alone.</p>
+    </div>
+    <div class="stories">
+      <article class="story reveal">
+        <span class="tag tag-good">This project's data</span>
+        <h4>"How many customers do we have?"</h4>
+        <ul class="answers">
+          <li><b data-count="2500">2,500</b><span>accounts in the CRM</span></li>
+          <li><b data-count="1604">1,604</b><span>with any deal, even a forecast</span></li>
+          <li><b data-count="1282">1,282</b><span>with a signed deal</span></li>
+          <li><b data-count="856">856</b><span>new customers won</span></li>
+        </ul>
+        <p>Four honest answers from one database. Sales, finance and marketing would each pick a different one.</p>
+      </article>
+      <article class="story reveal">
+        <span class="tag tag-warn">Air travel</span>
+        <h4>"Was the flight on time?"</h4>
+        <p class="big">14 minutes late is <em>on time</em>.</p>
+        <p>US airline statistics count a flight as on time if it reaches the gate less than 15 minutes after schedule. The threshold is a written rule. An agent reading only arrival times would report something else.</p>
+      </article>
+      <article class="story reveal">
+        <span class="tag tag-bad">Spaceflight</span>
+        <h4>The number with no unit</h4>
+        <p class="big">Pound-seconds, read as newton-seconds.</p>
+        <p>In 1999 NASA lost the Mars Climate Orbiter because one team's software reported thruster impulse in imperial units and another's assumed metric. Both numbers were correct. They did not mean the same thing.</p>
+      </article>
+      <article class="story reveal">
+        <span class="tag tag-warn">Economics</span>
+        <h4>"Who counts as unemployed?"</h4>
+        <p class="big">Not everyone without a job.</p>
+        <p>The official US rate counts only people who actively looked for work in the past four weeks. Someone who has stopped looking is not in the figure. The definition matters as much as the count.</p>
+      </article>
+    </div>
+    <p class="aside reveal">People resolve this by asking a colleague. An AI agent does not ask. It picks a meaning, writes a query that runs, and gives a confident answer. That is the problem an ontology exists to solve.</p>
+
+    <!-- 2 · Auto Ontology -->
+    <div class="primer primer-single">
+      <div class="primer-copy reveal">
+        <span class="step-no">2</span>
+        <h3>What is NVIDIA Auto Ontology?</h3>
+        <p>Writing an ontology by hand means interviews, spreadsheets and months of upkeep. <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a> is an open-source library that <b>drafts it automatically</b> from the databases themselves, lets experts correct and certify it, and then serves it to any AI agent. Experts review instead of write.</p>
+      </div>
+    </div>
+    <div class="pipeline reveal" id="pipeline">
+      <div class="pipe-group"><span class="pipe-label">Build the map</span>
+        <div class="pipe-steps">
+          <div class="pipe-step"><b>Read the catalog</b><span>Tables, columns, keys and sample values from each connected database.</span></div>
+          <div class="pipe-step"><b>Draft the meaning</b><span>A model names business terms, describes columns, finds joins and flags personal data.</span></div>
+          <div class="pipe-step"><b>People certify</b><span>Experts test it with real questions, fix what is wrong and mark what is trusted.</span></div>
+        </div>
+      </div>
+      <div class="pipe-group"><span class="pipe-label">Use the map</span>
+        <div class="pipe-steps">
+          <div class="pipe-step"><b>Look up the words</b><span>For each question the agent retrieves the terms, joins and certified formulas it needs.</span></div>
+          <div class="pipe-step"><b>Write and check SQL</b><span>Every table and column in the query is validated against the catalog before it runs.</span></div>
+          <div class="pipe-step"><b>Answer, showing the work</b><span>The reply includes the SQL and the steps, so a person can verify it.</span></div>
+        </div>
+      </div>
+    </div>
+    <ul class="run-facts reveal" aria-label="Results from this project's run">
+      <li><b data-count="8">8</b><span>tables in</span></li>
+      <li><b data-count="8">8</b><span>business terms out</span></li>
+      <li><b data-count="57">57</b><span>column meanings written</span></li>
+      <li><b data-count="7">7</b><span>joins inferred</span></li>
+      <li><b data-count="13">13</b><span>minutes, on a free API key</span></li>
+    </ul>
+
+    <!-- 3 · this project -->
+    <div class="primer primer-single">
+      <div class="primer-copy reveal">
+        <span class="step-no">3</span>
+        <h3>What does this project add?</h3>
+        <p><b>Auto Ontology gives an agent a map. A map does not check who is driving, how fast they are going, or stop a wrong turn.</b> This project adds those rules of the road, around an unmodified Auto Ontology, plus a safe place to practise. Step through what changes at each level.</p>
+      </div>
+    </div>
+    <div class="ladder reveal" id="ladder">
+      <div class="ladder-tabs" role="tablist" aria-label="Level of protection"></div>
+      <div class="ladder-body">
+        <div class="ladder-col gains"><h4>What you get</h4><ul></ul></div>
+        <div class="ladder-col risks"><h4>What can still go wrong</h4><ul></ul></div>
+        <div class="ladder-example"><span>Seen in this project</span><p></p></div>
+      </div>
     </div>
   </div>
 </section>

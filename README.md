@@ -6,6 +6,14 @@ Auto Ontology builds a semantic layer over your databases and answers questions 
 
 **[Project website](https://saurabh-oss.github.io/auto-ontology-accelerator/)** — interactive walkthrough of the traps, the gateway's checks and the policy tiers.
 
+## New here? The idea in one minute
+
+- **An ontology** is the agreed map between business words and data: what "revenue" or "customer" means, where it lives, and how it is calculated. Without one, the same question has several honest answers. In this project's sample data, "how many customers do we have?" is 2,500, 1,604, 1,282 or 856, depending on the definition.
+- **NVIDIA Auto Ontology** drafts that map automatically from your databases, lets experts certify it, and serves it to AI agents so they answer from agreed definitions instead of guessing.
+- **This project** adds what the map does not: tested KPI definitions, a gateway that checks who is asking and how much, and a policy gate between an agent's answer and an action. Auto Ontology gives an agent a map; this adds the rules of the road.
+
+[`docs/CONCEPTS.md`](docs/CONCEPTS.md) explains all three from scratch, with real-life examples.
+
 > **Status: proof of concept.** It runs on one machine with Docker. It is not production software. See [what has been verified](#what-has-been-verified) and [`docs/GAPS.md`](docs/GAPS.md).
 >
 > Independent community project; not affiliated with or endorsed by NVIDIA.
@@ -231,7 +239,7 @@ auto-ontology-accelerator/
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          tiered-autonomy marketing diagnostic agent
 ├── tools/                           pack verifier, bootstrap, tools image
-├── docs/                            ARCHITECTURE.md, GAPS.md
+├── docs/                            CONCEPTS.md, ARCHITECTURE.md, GAPS.md
 ├── site/                            project website (static; deployed to GitHub Pages)
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
 ```

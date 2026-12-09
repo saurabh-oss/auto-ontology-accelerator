@@ -403,6 +403,70 @@
     }, { threshold: 0.3 }).observe(lanes);
   }
 
+  /* ---------------- basics: schema decoder ---------------- */
+  const decoder = $("#decoder");
+  if (decoder) {
+    // Column names and meanings as compiled by Auto Ontology in this project's run.
+    const COLUMNS = [
+      ["deal_stg_cd", "varchar", "Deal Stage", "Where the deal is in the sales funnel: CLOSED_WON or PIPELINE."],
+      ["attr_mdl_cd", "varchar", "Attribution Model", "How credit for the deal is assigned: LAST_TOUCH or MULTI_TOUCH."],
+      ["attr_rev_usd", "numeric", "Attribution Revenue USD", "Revenue in US dollars credited to a campaign for this conversion."],
+      ["is_new_cust_flg", "boolean", "Is New Customer", "Whether the customer behind the conversion is new."],
+      ["lead_qlty_scr", "integer", "Lead Quality Score", "Lead quality on a numeric scale; higher means more potential."],
+      ["conv_dt", "date", "Conversion Date", "The calendar date the conversion happened."],
+    ];
+    $("#decoder-rows").innerHTML = COLUMNS.map(([col, type, name, meaning], i) =>
+      `<li class="flip" style="--i:${i + 1}"><div class="face raw"><code>${col}</code><em>${type}</em></div>` +
+      `<div class="face named"><b>${name}</b><code>${col}</code><small>${meaning}</small></div></li>`).join("");
+    const sw = $("#decoder-switch");
+    const set = (on) => {
+      decoder.classList.toggle("on", on);
+      sw.setAttribute("aria-checked", on);
+      $("span", sw).textContent = on ? "Showing the ontology" : "Show the ontology";
+    };
+    let touched = false;
+    sw.addEventListener("click", () => { touched = true; set(!decoder.classList.contains("on")); });
+    whenVisible(decoder, () => (calm ? set(true) : setTimeout(() => { if (!touched) set(true); }, 1400)), { threshold: 0.5 });
+  }
+
+  /* ---------------- basics: pipeline stagger ---------------- */
+  $$("#pipeline .pipe-step").forEach((step, n) => step.style.setProperty("--n", n));
+
+  /* ---------------- basics: what each layer adds ---------------- */
+  const ladder = $("#ladder");
+  if (ladder) {
+    const LEVELS = [
+      { tab: "A model and a database", gains: ["Answers in seconds, in plain language", "SQL that runs without errors"],
+        risks: ["Guesses what cryptic columns mean", "Joins tables at the wrong level of detail", "Counts forecasts as revenue, or the same deal twice", "Nothing shows whether the answer is right"],
+        example: "A natural-looking query for one campaign's return on ad spend gives 13.55×. The correct figure is 3.54×." },
+      { tab: "+ NVIDIA Auto Ontology", gains: ["Knows that fct_crm_conv is a “Conversion Event” and what each column means", "Follows verified join paths between tables", "Reuses formulas an expert has certified", "Returns the SQL and steps with every answer"],
+        risks: ["A certified formula is only as good as its last review", "The model may still reword a formula and lose a rule", "Anyone with access can ask anything, as often as they like", "Nothing stands between an answer and an action taken on it"],
+        example: "With the ontology in place the agent found the right tables every time. Once, it rewrote the certified formula and dropped the “signed deals only” rule: 5.53 instead of 4.05." },
+      { tab: "+ this project", gains: ["Every KPI definition is tested against a known-correct value", "SQL that drops a certified rule is caught before it drives an action", "Every caller is verified, budgeted and written to an audit log", "Actions are approved by written policy, not by the model", "A realistic practice warehouse, so none of this is learnt on real data"],
+        risks: ["Every query still runs as one shared read-only role, so data access is not yet per person", "A reworded time window is not caught yet; only dropped filters are", "Budgets count calls, not cost", "This is a proof of concept: see “Honest status” below"],
+        example: "The same reworded formula now escalates to a human, naming the missing rule. The agent's two proposals: one auto-approved at $4,357, one escalated at $29,117." },
+    ];
+    const tabs = $(".ladder-tabs", ladder);
+    tabs.innerHTML = LEVELS.map((l, i) => `<button type="button" role="tab" data-i="${i}" aria-selected="${i === 0}"><small>Level ${i + 1}</small>${l.tab}</button>`).join("");
+    const list = (items, cls = "") => items.map((t, i) => `<li class="${cls}" style="--i:${i}">${esc(t)}</li>`).join("");
+    const show = (i) => {
+      const l = LEVELS[i];
+      $$("button", tabs).forEach((b) => b.setAttribute("aria-selected", +b.dataset.i === i));
+      $(".gains ul", ladder).innerHTML = list(l.gains);
+      $(".risks ul", ladder).innerHTML = list(l.risks);
+      const p = $(".ladder-example p", ladder);
+      p.textContent = l.example; p.style.animation = "none"; void p.offsetWidth; p.style.animation = "";
+    };
+    let auto;
+    tabs.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { clearTimeout(auto); auto = -1; show(+b.dataset.i); } });
+    show(calm ? 2 : 0);
+    if (!calm) whenVisible(ladder, () => {
+      if (auto === -1) return;
+      const advance = (i) => { if (auto === -1 || i > 2) return; show(i); auto = setTimeout(() => advance(i + 1), 3800); };
+      auto = setTimeout(() => advance(1), 3200);
+    }, { threshold: 0.5 });
+  }
+
   /* ---------------- copy buttons ---------------- */
   $$(".copy").forEach((btn) => btn.addEventListener("click", async () => {
     const text = $("#" + btn.dataset.copy).innerText.split("\n").map((l) => l.replace(/\s+#.*$/, "")).filter((l) => !/^\s*#/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
