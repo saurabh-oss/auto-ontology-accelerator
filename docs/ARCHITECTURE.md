@@ -116,7 +116,7 @@ sequenceDiagram
 | Budget | `BudgetLedger` | Sliding window per identity: all tool calls, and a lower cap on questions (each runs a multi-step model agent). Protocol traffic (`initialize`, `tools/list`) is free. Over-budget MCP calls are answered in-protocol so the model sees the reason |
 | Surface | `app.py` | Optional MCP tool allow-list; REST limited to read routes |
 | Redaction | `LineRedactor` | E-mail addresses masked in every proxied response, safe across chunk boundaries. A backstop, not the primary control |
-| Policy | `mcp-gateway/policy.py` | `AUTO_EXECUTE` / `ESCALATE` / `DENY` from YAML thresholds; per-action, percentage, daily-cumulative, confidence, evidence and PII-segment checks |
+| Policy | `mcp-gateway/policy.py` | `AUTO_EXECUTE` / `ESCALATE` / `DENY` from YAML thresholds; per-action, percentage, daily-cumulative, confidence, evidence, certified-rule and PII-segment checks |
 | Audit | `var/audit/audit.jsonl` | One JSON line per decision with identity, route, tools, outcome, reasons and policy hash. Never tokens or request bodies |
 
 ### Model gate
@@ -127,6 +127,13 @@ Every model call from upstream's backend and ingestion service goes through `aoa
 - upstream fans calls out in parallel (PII classification, compilation), its client library tries up to three request formats per structured call, and its own retries back off for only a few seconds
 
 Unpaced, the first ingest after adding a key failed most PII classifications within seconds. The gate shares one token bucket across every caller (`AOA_MODEL_RPM`, default 35), waits out any `429` that still arrives instead of returning it, and reports counts through `.\scripts\stack.ps1 models`. It holds no credentials. The overlay also lowers upstream's fan-out and raises its per-call timeout so a queued call is not abandoned.
+
+### Keeping answers on the certified definitions
+
+Registering certified SQL as SQL attributes is necessary but, measured here, not sufficient: the answering model paraphrases rather than copies, and one run dropped `deal_stg_cd = 'CLOSED_WON'`, counting forecast pipeline as revenue. Two layers address that:
+
+- **Prevention.** The bootstrap publishes each pack's `conventions` and `guards` as an upstream custom prompt, which upstream places in the answering agent's system prompt as organization instructions.
+- **Detection.** A pack's `guards` are machine-checkable: SQL that reads a named table must contain named predicates. The policy engine checks every action's evidence SQL against them and escalates on a miss, naming the rule. The check is textual and strict, so an equivalent but differently written filter also escalates.
 
 ### Semantic packs and drift
 

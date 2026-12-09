@@ -16,6 +16,8 @@ This repository (`auto-ontology-accelerator`) is an enterprise boilerplate and P
 - Upstream has two roles: `admin` and `viewer`. Policy roles such as `marketing_agent` exist only in the gateway's agent registry.
 - The MCP tools are `ask_question`, `check_answerable`, `check_readiness`, `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`, `get_sql_attribute`, `describe_table`. `retrieve` / `run_sql` / `submit` are internal steps of the answering agent, not callable tools.
 - Upstream's model calls are routed through `aoa-model-gate` by the overlay, which overrides every `*_ENDPOINT` for the backend and ingestion containers. Do not add model endpoints back to `.env`; change `AOA_MODEL_UPSTREAM*` instead. The free build.nvidia.com tier allows about 40 requests/minute per key.
+- Answers are model-generated and paraphrase certified SQL. The `guards:` section of a pack is checked against evidence SQL by the policy engine; add a guard whenever a pack convention is a filter that must always apply.
+- `docker compose up --force-recreate <service>` also recreates its dependencies; add `--no-deps` to restart one service, or ingestion restarts and re-ingests.
 - Compose resolves every relative path in the overlay against `upstream/auto-ontology/`, the directory of the first `-f` file.
 
 ## Commands

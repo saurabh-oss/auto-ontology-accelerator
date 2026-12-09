@@ -94,6 +94,25 @@ class EvidenceError(RuntimeError):
     """Evidence could not be obtained in a usable form. The agent must not act."""
 
 
+def normalise_rows(raw: Any) -> list[dict[str, Any]]:
+    """Rows as upstream returns them, as a list of dicts with lower-case keys.
+
+    Upstream sends `sql_response_from_db` as a list holding one JSON-encoded
+    string per result set (e.g. ["[{...}, {...}]"]), not as a list of objects.
+    A plain JSON string or a list of objects is accepted too.
+    """
+    if isinstance(raw, str):
+        raw = json.loads(raw) if raw.strip() else []
+    rows: list[dict[str, Any]] = []
+    for item in raw or []:
+        if isinstance(item, str):
+            decoded = json.loads(item) if item.strip() else []
+            rows.extend(decoded if isinstance(decoded, list) else [decoded])
+        else:
+            rows.append(item)
+    return [{str(k).lower(): v for k, v in row.items()} for row in rows if isinstance(row, dict)]
+
+
 def load_agent_credentials() -> tuple[str, str]:
     token = os.environ.get("AOA_AGENT_API_TOKEN", "")
     email = os.environ.get("AOA_AGENT_USER_EMAIL", "")
@@ -138,17 +157,30 @@ class Gateway:
                     answer = event.get("answer") or {}
         if not answer or not answer.get("sql_code"):
             raise EvidenceError("Auto Ontology returned no SQL for the question (is the ontology compiled?)")
-        rows = answer.get("sql_response_from_db") or []
-        if isinstance(rows, str):
-            rows = json.loads(rows)
-        return Evidence([{str(k).lower(): v for k, v in row.items()} for row in rows if isinstance(row, dict)],
-                        str(answer["sql_code"]))
+        return Evidence(normalise_rows(answer.get("sql_response_from_db")), str(answer["sql_code"]))
 
     def evaluate(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         response = self._http.post("/policy/evaluate", json={"action": action, "params": params})
         if response.status_code != 200:
             raise SystemExit(f"Policy evaluation failed: HTTP {response.status_code} {response.text[:300]}")
         return response.json()
+
+
+def ask_with_retry(gateway: "Gateway", question: str, attempts: int = 2) -> Evidence:
+    """Ask once more if an answer comes back without SQL.
+
+    The answering agent is a model and is not deterministic: the same question
+    occasionally ends without a query. One retry; past that the agent stops
+    rather than act on a guess. Each attempt counts against the gateway budget.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return gateway.ask(question)
+        except EvidenceError as err:
+            if attempt == attempts or "no SQL" not in str(err):
+                raise
+            print(f"  (no SQL in the answer; asking again, attempt {attempt + 1}/{attempts})")
+    raise AssertionError("unreachable")
 
 
 def certified_sql_evidence() -> dict[str, Evidence]:
@@ -212,7 +244,9 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
             "rationale": (f"{source['cmpgn_id']} ROAS fell from {prior:.2f} to {recent:.2f} over the trailing 14 days "
                           f"while daily spend rose by ${excess_per_day:,.0f}; {target['cmpgn_id']} has the highest "
                           f"ROAS ({number(target['true_roas']):.2f})."),
-            "evidence_sql": ev["roas_collapse"].sql,
+            # Every query this decision rests on: the finding and the ROAS ranking
+            # that chose the target. The gateway checks all of it against the packs.
+            "evidence_sql": ev["roas_collapse"].sql + "\n;\n" + ev["campaign_summary"].sql,
         }))
 
     for row in ev["over_budget"].rows:
@@ -230,7 +264,7 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
             "rationale": (f"{over['cmpgn_id']} is at {number(row['budget_utilization_pct']):.1f}% of its budget cap "
                           f"(${overage:,.0f} over). Covering the overage from {donor['cmpgn_id']}, the lowest-ROAS "
                           f"active campaign ({number(donor['true_roas']):.2f})."),
-            "evidence_sql": ev["over_budget"].sql,
+            "evidence_sql": ev["over_budget"].sql + "\n;\n" + ev["campaign_summary"].sql,
         }))
     return proposals
 
@@ -259,7 +293,7 @@ def main() -> int:
     print("[Tier 1] diagnosing")
     try:
         if args.evidence == "ontology":
-            evidence = {key: require_shape(key, gateway.ask(q)) for key, q in QUESTIONS.items()}
+            evidence = {key: require_shape(key, ask_with_retry(gateway, q)) for key, q in QUESTIONS.items()}
         else:
             evidence = {key: require_shape(key, e) for key, e in certified_sql_evidence().items()}
     except EvidenceError as err:

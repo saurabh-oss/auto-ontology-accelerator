@@ -356,6 +356,7 @@ class Settings:
     policy_dir: str
     audit_log: str | None
     agent_registry: str | None
+    packs_dir: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -378,4 +379,5 @@ class Settings:
             policy_dir=env("AOA_POLICY_DIR") or "/policies",
             audit_log=env("AOA_AUDIT_LOG") or None,
             agent_registry=env("AOA_AGENT_REGISTRY") or None,
+            packs_dir=env("AOA_PACKS_DIR") or None,
         )

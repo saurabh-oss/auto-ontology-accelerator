@@ -26,6 +26,16 @@ conventions:
   attribution: "LAST_TOUCH is the certified model. Never sum across attr_mdl_cd."
   joins: "Spend and conversions are aggregated to campaign grain separately, then joined. Never join the two fact tables row to row."
 
+# Machine-checkable form of the conventions. The gateway's policy engine checks
+# the evidence SQL behind every proposed action against these, and escalates an
+# action whose evidence reads a table without applying its required filters.
+guards:
+  - table: mktg_gold.fct_crm_conv
+    rule: Revenue is booked (closed-won) revenue under the certified last-touch model.
+    require:
+      - "deal_stg_cd = 'CLOSED_WON'"
+      - "attr_mdl_cd = 'LAST_TOUCH'"
+
 entities:
   - name: Campaign
     table: mktg_gold.dim_cmpgn_mstr

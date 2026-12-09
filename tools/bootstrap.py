@@ -125,24 +125,82 @@ def ensure_connection(admin: httpx.Client) -> None:
     say(f"registered connection to '{database}' as its read-only role")
 
 
-def find_term(admin: httpx.Client, name: str) -> dict[str, Any] | None:
-    terms = check(admin.get("/api/terms", params={"query": name, "limit": 25}), f"searching for term '{name}'")["terms"]
-    wanted = name.lower()
-    exact = [t for t in terms if str(t.get("name", "")).lower() == wanted]
-    return (exact or terms or [None])[0]
+PROMPT_MARKER = "[auto-ontology-accelerator: certified KPI conventions]"
+
+
+def publish_conventions(admin: httpx.Client) -> None:
+    """Publish every pack's `conventions` as an upstream custom prompt.
+
+    Upstream adds custom prompts to the answering agent's system prompt as
+    ORGANIZATION INSTRUCTIONS. Registering certified SQL attributes alone was
+    not enough: the model paraphrased the certified ROAS SQL and dropped the
+    closed-won filter. The marker line lets re-runs update the prompt in place.
+    """
+    lines = [PROMPT_MARKER,
+             "These rules are certified. Apply them to every query over the tables named, "
+             "and prefer the certified SQL attributes for these metrics over writing new SQL."]
+    for path in sorted((ROOT / "semantic-packs").glob("*.yaml")):
+        pack = yaml.safe_load(path.read_text(encoding="utf-8"))
+        rules = [f"- {k}: {v}" for k, v in (pack.get("conventions") or {}).items()]
+        rules += [f"- When reading {g['table']}, always filter {' AND '.join(g['require'])} ({g.get('rule', '')})."
+                  for g in pack.get("guards") or []]
+        if rules:
+            lines.append(f"\n{pack.get('domain', path.stem)} (tables: "
+                         + ", ".join(e["table"] for e in pack.get("entities", [])) + ")")
+            lines.extend(rules)
+    content = "\n".join(lines)
+
+    listed = check(admin.get("/api/custom-prompts"), "listing custom prompts")
+    items = listed if isinstance(listed, list) else listed.get("data", [])
+    mine = next((p for p in items if str(p.get("content", "")).startswith(PROMPT_MARKER)), None)
+    if mine and mine.get("content") == content:
+        say("certified conventions already published as a custom prompt")
+    elif mine:
+        check(admin.patch(f"/api/custom-prompts/{mine['id']}", json={"content": content}), "updating the conventions prompt")
+        say("updated the certified-conventions custom prompt")
+    else:
+        check(admin.post("/api/custom-prompts", json={"content": content}), "publishing the conventions prompt")
+        say("published the packs' certified conventions as a custom prompt for the answering agent")
+
+
+def terms_by_table(admin: httpx.Client) -> dict[str, dict[str, Any]]:
+    """Map each catalogued table ("schema.table") to the compiled term that represents it.
+
+    Compilation names terms itself ("Account Master", "Conversion Event"), so a
+    pack cannot rely on matching its own entity names. It can rely on tables:
+    a term's column attributes name the table each column comes from.
+    """
+    mapping: dict[str, dict[str, Any]] = {}
+    skip = 0
+    while True:
+        page = check(admin.get("/api/terms", params={"skip": skip, "limit": 100}), "listing terms")
+        for term in page["terms"]:
+            columns = check(admin.get(f"/api/terms/{term['id']}/column-attributes"), "listing a term's columns")
+            schemas = term.get("schema_names") or []
+            for column in columns.get("data", []):
+                table = (column.get("primary_column") or {}).get("table_name")
+                if table:
+                    for schema in schemas or [""]:
+                        mapping.setdefault(f"{schema}.{table}" if schema else table, term)
+        skip += len(page["terms"])
+        if not page["terms"] or skip >= page["total"]:
+            return mapping
 
 
 def apply_packs(admin: httpx.Client) -> None:
     created = skipped = failed = 0
+    by_table = terms_by_table(admin)
     for path in sorted((ROOT / "semantic-packs").glob("*.yaml")):
         pack = yaml.safe_load(path.read_text(encoding="utf-8"))
+        tables = {e["name"]: e["table"] for e in pack.get("entities", [])}
         for metric in pack.get("metrics", []):
-            term = find_term(admin, metric["term"])
+            table = tables.get(metric["term"], "")
+            term = by_table.get(table)
             if not term:
                 failed += 1
-                say(f"  no compiled term matches '{metric['term']}' - cannot attach '{metric['name']}'")
+                say(f"  no compiled term represents {table or metric['term']} - cannot attach '{metric['name']}'")
                 continue
-            existing = check(admin.get(f"/api/terms/{term['id']}/sql-attributes", params={"limit": 200}), "listing SQL attributes")
+            existing = check(admin.get(f"/api/terms/{term['id']}/sql-attributes", params={"limit": 100}), "listing SQL attributes")
             if any(str(a.get("name", "")).lower() == metric["name"].lower() for a in existing.get("data", [])):
                 skipped += 1
                 continue
@@ -161,7 +219,7 @@ def apply_packs(admin: httpx.Client) -> None:
             made = admin.post("/api/sql-attributes", json=body)
             if made.status_code == 201:
                 created += 1
-                say(f"  registered '{metric['name']}' under term '{term.get('name')}'")
+                say(f"  registered '{metric['name']}' under term '{term.get('name')}' ({table})")
             else:
                 failed += 1
                 say(f"  could not register '{metric['name']}': HTTP {made.status_code} {made.text[:200]}")
@@ -181,6 +239,7 @@ def main() -> int:
         check(admin.put("/api/configurations/pii-detection", json={"enabled": True}), "enabling PII detection")
         say("PII detection is on")
         ensure_connection(admin)
+        publish_conventions(admin)
 
         register_with_gateway(ensure_agent(admin))
 
@@ -189,7 +248,12 @@ def main() -> int:
             say("Set DEFAULT_MODELS_API_KEY in .env, run  .\\scripts\\stack.ps1 restart , then re-run this script.")
             return 0
 
-        check(admin.put("/api/configurations/semantic-compilation", json={"enabled": True}), "enabling semantic compilation")
+        # Enabling compilation starts a full run, so only enable it when it is off;
+        # re-running this script must not recompile an ontology that is ready.
+        config = check(admin.get("/api/configurations/semantic-compilation"), "reading the compilation setting")
+        if not config.get("enabled"):
+            check(admin.put("/api/configurations/semantic-compilation", json={"enabled": True}), "enabling semantic compilation")
+            say("semantic compilation switched on")
         status = check(admin.get("/api/semantic-compilation/status"), "reading compilation status")
         if status.get("running") or not status.get("calculated"):
             say(f"semantic compilation is on; status: {json.dumps(status)}")

@@ -19,7 +19,7 @@ Auto Ontology builds a semantic layer over your databases and answers questions 
 | **Model quota** | Parallel model calls that exhaust a free-tier key within seconds | A pacing proxy that keeps all model traffic under the provider's per-minute quota and absorbs `429` refusals by waiting |
 | **Exposure** | Backend ports published without authentication; fixed host ports | Backend ports closed, everything on loopback, free ports picked automatically, read-only source access |
 | **Actions** | Read-only by design | A deterministic policy engine that decides auto-execute, escalate or deny for an agent's proposed action |
-| **Evidence** | SQL returned with each answer | An audit line for every gateway decision |
+| **Evidence** | SQL returned with each answer | An audit line for every gateway decision, and a check that the SQL behind an action applies the certified rules (an action built on drifted SQL is escalated) |
 | **Setup** | Manual `.env`, separate sample-data repo | Three commands on Windows |
 
 ## How it fits together
@@ -64,7 +64,7 @@ notepad .env
 - **Web UI** `http://localhost:3000` — sign in with `AUTO_ONTOLOGY_ADMIN_EMAIL` and `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`
 - **Gateway** `http://localhost:8080` — agents and MCP clients connect here
 
-Semantic compilation takes a few minutes after step 4. When **Settings → Semantic Compilation** in the UI reports it is ready, run `.\scripts\bootstrap.ps1` once more to register the certified KPIs.
+Semantic compilation starts after step 4. On a free key it takes about 15 minutes, because the model gate paces every model call to stay inside the free quota. When **Settings → Semantic Compilation** in the UI reports it is ready, run `.\scripts\bootstrap.ps1` once more to register the certified KPIs. Re-running it at any time is safe.
 
 If PowerShell refuses to run the scripts, start it with `powershell -ExecutionPolicy Bypass` or run `Set-ExecutionPolicy -Scope Process Bypass` first.
 
@@ -196,22 +196,23 @@ Column names are deliberately cryptic and undocumented. Auto Ontology reaches th
 
 ## What has been verified
 
-Checked on Windows 11 with Docker Desktop, against the upstream commit in [`upstream.lock`](upstream.lock). No model key was available for this round, so everything that needs a model is listed as not yet run rather than assumed.
+Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, against the upstream commit in [`upstream.lock`](upstream.lock).
 
 | Capability | Status | How |
 | --- | --- | --- |
 | Setup on a machine where ports 3000, 5432 and 8080 are taken | Verified | `setup.ps1` moved all three and generated every secret |
-| Whole stack builds and starts from nothing | Verified | `stack.ps1 destroy`, then `up`: six services healthy, both migrations pass |
-| Warehouse generation is deterministic; source role is read-only | Verified | identical results on Postgres 16 and 17; a `DELETE` as the reader role is refused |
+| Whole stack builds and starts from nothing | Verified | `stack.ps1 destroy`, then `up`: every service healthy, both migrations pass |
+| Warehouse generation is deterministic; source role is read-only | Verified | identical results on Postgres 16 and 17 and after regeneration; a `DELETE` as the reader role is refused |
 | Certified KPIs match their golden values; traps give different answers | Verified | `verify_packs.ps1`: 12 metrics and 5 traps |
-| Gateway guardrails | Verified | 34 tests against a fake upstream, plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route |
-| Bootstrap: managed connection, agent account, token, registry | Verified | live, including a re-run on a wiped database |
-| Catalog ingest of the warehouse | Verified | 8 tables, 64 columns catalogued through the read-only role |
-| MCP through the gateway with OAuth sign-in | Verified with a scripted client | [`tools/mcp_smoke.py`](tools/mcp_smoke.py): discovery, client registration, PKCE, `initialize`, `tools/list`, a tool call, budget charged. Desktop clients not yet tried |
-| Policy tiers end to end | Verified | agent in `certified-sql` mode: one `AUTO_EXECUTE`, one `ESCALATE`, both audited |
-| Semantic compilation, embeddings, PII classification | **Not yet run** | needs a model key |
-| Question answering (UI chat, agent in `ontology` mode) | **Not yet run** | the gateway forwards the question and upstream replies that the ontology is not compiled |
-| Registering KPI packs as SQL attributes | **Not yet run** | written against upstream's documented API; needs a compiled ontology |
+| Gateway guardrails and evidence guards | Verified | 37 tests against a fake upstream, plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence |
+| Model gate on a free key | Verified | 7 tests; live: about 200 model calls during ingest and compilation, every rate-limit refusal absorbed, none returned to upstream |
+| Catalog ingest, embeddings, PII classification | Verified | 8 tables, 64 columns, 72 embeddings; 63 of 64 columns classified, all five truly personal columns tagged (see [GAPS](docs/GAPS.md) for false positives) |
+| Semantic compilation | Verified | about 13 minutes on the free tier: 8 terms, 7 inferred joins, 57 column descriptions |
+| KPI packs registered in the ontology | Verified | 12 of 12 attached to the term for their table, all passing upstream's SQL validation; conventions published as a custom prompt |
+| Question answering through the gateway | Verified | agent in `ontology` mode, as its non-admin identity: both planted incidents found, numbers identical to the certified SQL, one `AUTO_EXECUTE` and one `ESCALATE` |
+| MCP through the gateway with OAuth sign-in | Verified with a scripted client | [`tools/mcp_smoke.py`](tools/mcp_smoke.py): discovery, registration, PKCE, `tools/list`, `check_readiness` reports ready. Desktop clients not yet tried |
+
+Answers are produced by a model and are not deterministic. Before the conventions prompt existed, one run dropped the closed-won filter and overstated ROAS; another measured a different time window. The evidence guards exist because of the first; the second is an open item in [`docs/GAPS.md`](docs/GAPS.md).
 
 ## Repository layout
 

@@ -62,6 +62,19 @@ def streamed(body: bytes, content_type: str, **headers: str) -> httpx.Response:
     return httpx.Response(200, headers={"content-type": content_type, **headers}, stream=Chunked(body))
 
 
+PACK_GUARDS = """
+guards:
+  - table: mktg_gold.fct_crm_conv
+    rule: booked last-touch revenue only
+    require: ["deal_stg_cd = 'CLOSED_WON'", "attr_mdl_cd = 'LAST_TOUCH'"]
+"""
+
+CERTIFIED_EVIDENCE = (
+    "SELECT cmpgn_id, SUM(attr_rev_usd) FROM mktg_gold.fct_crm_conv c\n"
+    "WHERE c.attr_mdl_cd='LAST_TOUCH'   AND c.deal_stg_cd =  'CLOSED_WON' GROUP BY 1"
+)
+
+
 class FakeUpstream:
     """Records what the gateway forwarded and answers like Auto Ontology would."""
 
@@ -107,7 +120,11 @@ def gateway(tmp_path: Path):
             token_fingerprint(AGENT_TOKEN): {"identity": "marketing.agent@example.com", "role": "marketing_agent"},
             token_fingerprint(REVOKED_TOKEN): {"identity": "old.agent@example.com", "role": "marketing_agent"},
         }), encoding="utf-8")
+        packs = tmp_path / "packs"
+        packs.mkdir(exist_ok=True)
+        (packs / "marketing.yaml").write_text(PACK_GUARDS, encoding="utf-8")
         values = dict(
+            packs_dir=str(packs),
             upstream_mcp_url=MCP, upstream_api_url=API, public_app_url="http://localhost:3000",
             public_gateway_url="http://localhost:8080", enforce_identity_header=True,
             blocked_identities={"admin@example.com"}, budget_window_s=3600, max_tool_calls=5, max_questions=2,
@@ -286,7 +303,7 @@ def test_rest_surface_is_read_only_and_redacted(gateway):
 def shift(**overrides) -> dict:
     params = dict(
         source_campaign="CMP-1005", target_campaign="CMP-1001", shift_amount_usd=3000.0,
-        source_budget_usd=100000.0, confidence_score=0.98, rationale="ROAS collapsed", evidence_sql="SELECT 1",
+        source_budget_usd=100000.0, confidence_score=0.98, rationale="ROAS collapsed", evidence_sql=CERTIFIED_EVIDENCE,
     )
     params.update(overrides)
     return {"action": "campaign_budget_shift", "params": params}
@@ -357,3 +374,22 @@ def test_audit_log_never_contains_credentials(gateway):
     client.post("/mcp", json=tool_call(), headers=ANA)
     text = audit.read_text()
     assert AGENT_TOKEN not in text and "oauth-ana" not in text and "marketing.agent@example.com" in text
+
+
+def test_evidence_that_drops_a_certified_filter_is_escalated(gateway):
+    client, _, _ = gateway()
+    drifted = CERTIFIED_EVIDENCE.replace("AND c.deal_stg_cd =  'CLOSED_WON'", "")
+    decision = client.post("/policy/evaluate", json=shift(evidence_sql=drifted), headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE"
+    assert any("deal_stg_cd = 'CLOSED_WON'" in r for r in decision["reasons"])
+
+
+def test_certified_evidence_passes_regardless_of_formatting(gateway):
+    client, _, _ = gateway()
+    assert client.post("/policy/evaluate", json=shift(), headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
+
+
+def test_guards_only_apply_to_the_tables_they_name(gateway):
+    client, _, _ = gateway()
+    spend_only = "SELECT cmpgn_id, SUM(spnd_amt_usd) FROM mktg_gold.fct_ad_spnd_dly GROUP BY 1"
+    assert client.post("/policy/evaluate", json=shift(evidence_sql=spend_only), headers=AGENT).json()["decision"] == "AUTO_EXECUTE"

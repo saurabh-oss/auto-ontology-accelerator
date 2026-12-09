@@ -90,7 +90,7 @@ def create_app(
             cfg.blocked_identities, cfg.enforce_identity_header,
         )
         app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions)
-        app.state.policy = PolicyEngine(cfg.policy_dir)
+        app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir)
         app.state.audit = AuditLog(cfg.audit_log)
         logger.info(
             "gateway up: mcp=%s api=%s enforce_identity_header=%s redact_pii=%s",

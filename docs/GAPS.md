@@ -33,6 +33,9 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Ports | Fixed host ports 3000/3001/3002/5432/8080 collide with common local services, and upstream publishes the unauthenticated backend ports | Fixed: free ports chosen at setup, loopback-only, backend ports unpublished |
 | Reproducibility | `git pull` of upstream's moving `main`; exact-pinned Python packages with no wheels for current Python | Fixed: upstream pinned by commit; bounded version ranges; tools run in a container |
 | Model quota | Upstream defaults to parallel model calls with short retries; on the free tier the first ingest after adding a key had most PII classifications fail with `429` within seconds | Fixed: `aoa-model-gate` paces all model traffic under the quota and retries `429`s |
+| Bootstrap | Re-running the bootstrap re-enabled compilation, which restarts a full run; KPI terms were looked up by name, but compilation names terms itself ("Account Master", "Conversion Event") | Fixed: compilation is enabled only when off; KPIs attach to the term that represents their table |
+| Stale data | The warehouse ends on the day it was generated, so "trailing 14 days" KPIs drift as the calendar moves; two weeks later the drift check failed three KPIs | Fixed: the seed job regenerates a warehouse that no longer ends yesterday (same numbers, shifted) |
+| Agent | Upstream returns result rows as a list of JSON strings; the agent discarded them and saw no findings | Fixed |
 | Windows checkout | Git for Windows converts LF to CRLF by default. Upstream's images embed shell scripts, so a default clone builds images whose containers exit with `entrypoint.sh: No such file or directory` | Fixed: setup clones upstream with `core.autocrlf=false` and repairs an existing clone |
 | Repository hygiene | No license, no `.gitignore` (so `.env` would have been committed), no tests | Fixed: Apache-2.0, NOTICE, ignore rules, gateway test suite, pack verifier |
 | Naming | Sample data and docs named a real company and used look-alike e-mail domains | Fixed: fictional company, reserved `.example` domains |
@@ -41,7 +44,9 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 
 Ordered by how much each one limits what the repository can honestly claim.
 
-**R1. End-to-end run with a model key.** Semantic compilation, question answering through the gateway, and applying packs as SQL attributes all need a model endpoint. The pieces that do not need one are tested; see the status table in the [README](../README.md#what-has-been-verified). `tools/bootstrap.py` `apply_packs` and the agent's `ontology` evidence mode are written against upstream's documented API and have not been exercised against a compiled ontology.
+**R1. Answers drift from certified definitions in ways the guards cannot see.** With a free key the full loop works, and with the conventions prompt the agent's answers matched the certified SQL. But the model still paraphrases: one run defined the "prior period" as the 14 days before the trailing window instead of all earlier history, giving a prior ROAS of 2.26 against the certified 4.05. Guards check required filters, not windows or grain. Options: a guard form for time windows, or comparing an answer's result with the certified attribute's result before acting.
+
+**R1a. Answering is not deterministic.** The same question occasionally returns no SQL. The agent asks once more and otherwise stops without acting.
 
 **R2. Per-user data access.** Every query runs as the single `aoa_reader` role, so row- and column-level rules in the source cannot differ by user. Upstream's roles gate features, not data. For sensitive domains such as HR this is the main gap between demo and production. Upstream has zones and per-connection SSO federation hooks that need evaluating.
 

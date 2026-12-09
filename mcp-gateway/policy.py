@@ -15,6 +15,7 @@ code. Each decision carries the SHA-256 of the policy file that produced it.
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 import time
 import uuid
@@ -57,9 +58,58 @@ def _number(value: Any) -> float | None:
     return number if number == number and abs(number) != float("inf") else None
 
 
+def _squash(sql: str) -> str:
+    """Lower-case and drop all whitespace, so formatting cannot hide a predicate."""
+    return re.sub(r"\s+", "", sql.lower())
+
+
+class EvidenceGuards:
+    """Certified-rule checks for evidence SQL, loaded from semantic-packs/*.yaml.
+
+    A guard says: SQL that reads <table> must contain each <require> predicate.
+    The check is textual and deliberately strict: an equivalent but differently
+    written filter (an IN list, say) fails it, which escalates to a human rather
+    than letting a possibly wrong number drive an action.
+    """
+
+    def __init__(self, packs_dir: str | None) -> None:
+        self._dir = Path(packs_dir) if packs_dir else None
+        self._stamp: tuple[tuple[str, float], ...] = ()
+        self._guards: list[dict[str, Any]] = []
+
+    def _load(self) -> None:
+        files = sorted(self._dir.glob("*.yaml")) if self._dir and self._dir.is_dir() else []
+        stamp = tuple((f.name, f.stat().st_mtime) for f in files)
+        if stamp == self._stamp:
+            return
+        guards = []
+        for f in files:
+            for g in (yaml.safe_load(f.read_text(encoding="utf-8")) or {}).get("guards") or []:
+                if isinstance(g, dict) and g.get("table") and g.get("require"):
+                    guards.append({**g, "pack": f.name})
+        self._guards, self._stamp = guards, stamp
+
+    def violations(self, sql: str) -> list[str]:
+        self._load()
+        squashed = _squash(sql)
+        found = []
+        for g in self._guards:
+            bare = str(g["table"]).split(".")[-1].lower()
+            if not re.search(rf"\b{re.escape(bare)}\b", sql.lower()):
+                continue
+            missing = [r for r in g["require"] if _squash(str(r)) not in squashed]
+            if missing:
+                found.append(
+                    f"Evidence SQL reads {g['table']} without the certified filter(s) "
+                    f"{', '.join(missing)} ({g.get('rule', g['pack'])})."
+                )
+        return found
+
+
 class PolicyEngine:
-    def __init__(self, policy_dir: str) -> None:
+    def __init__(self, policy_dir: str, packs_dir: str | None = None) -> None:
         self._dir = Path(policy_dir)
+        self._guards = EvidenceGuards(packs_dir)
         self._actions: dict[str, dict[str, Any]] = {}
         self._version = "none"
         self._stamp: tuple[tuple[str, float], ...] = ()
@@ -152,6 +202,8 @@ class PolicyEngine:
             reasons.append("The action targets an audience segment built on restricted PII.")
         if p.get("evidence_sql") in (None, "") and limits.get("require_evidence_sql", True):
             reasons.append("No evidence SQL was attached, so the diagnosis cannot be audited.")
+        elif limits.get("require_certified_evidence", True):
+            reasons.extend(self._guards.violations(str(p.get("evidence_sql") or "")))
 
         day = time.strftime("%Y-%m-%d", time.gmtime())
         key = (identity, action, day)
@@ -188,4 +240,6 @@ class PolicyEngine:
             reasons.append(f"Confidence {confidence:.2f} is below the required {min_conf:.2f}.")
         if p.get("evidence_sql") in (None, "") and limits.get("require_evidence_sql", True):
             reasons.append("No evidence SQL was attached, so the diagnosis cannot be audited.")
+        elif limits.get("require_certified_evidence", True):
+            reasons.extend(self._guards.violations(str(p.get("evidence_sql") or "")))
         return (ESCALATE, reasons) if reasons else (AUTO_EXECUTE, ["Within every autonomous bound."])

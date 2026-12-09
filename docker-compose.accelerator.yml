@@ -194,8 +194,11 @@ services:
       AOA_POLICY_DIR: /policies
       AOA_AUDIT_LOG: /var/log/aoa/audit.jsonl
       AOA_AGENT_REGISTRY: /var/lib/aoa/agent-registry.json
+      AOA_PACKS_DIR: /packs
     volumes:
       - ../../policies:/policies:ro
+      # Certified-rule guards for evidence SQL (the `guards:` sections).
+      - ../../semantic-packs:/packs:ro
       - ../../var/audit:/var/log/aoa
       # SHA-256 fingerprints of the API tokens allowed to act as agents.
       # Written by scripts/bootstrap.ps1; never contains a token.

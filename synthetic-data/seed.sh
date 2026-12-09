@@ -21,9 +21,20 @@ if [ "$(psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '${DB}'
 fi
 
 loaded="$(psql -d "${DB}" -tAc "SELECT to_regclass('mktg_gold.fct_crm_conv') IS NOT NULL AND to_regclass('hr_gold.fct_pto_bal') IS NOT NULL")"
-if [ "${loaded}" = "t" ] && [ "${AOA_DW_FORCE_RELOAD:-0}" != "1" ]; then
-  echo "seed: warehouse already loaded - keeping it (set AOA_DW_FORCE_RELOAD=1 to regenerate)"
+fresh="f"
+if [ "${loaded}" = "t" ]; then
+  # The data is generated relative to the day it was loaded ("ends yesterday").
+  # KPIs such as "trailing 14 days" or "overdue" drift as the calendar moves on,
+  # so a warehouse that no longer ends yesterday is regenerated. Generation is
+  # deterministic, so the numbers are identical, just shifted in time.
+  fresh="$(psql -d "${DB}" -tAc "SELECT max(spnd_dt) = CURRENT_DATE - 1 FROM mktg_gold.fct_ad_spnd_dly")"
+fi
+if [ "${loaded}" = "t" ] && [ "${fresh}" = "t" ] && [ "${AOA_DW_FORCE_RELOAD:-0}" != "1" ]; then
+  echo "seed: warehouse already loaded and current - keeping it (set AOA_DW_FORCE_RELOAD=1 to regenerate)"
 else
+  if [ "${loaded}" = "t" ] && [ "${fresh}" != "t" ]; then
+    echo "seed: warehouse dates are stale - regenerating so it ends yesterday"
+  fi
   echo "seed: generating ${DAYS} days of marketing history (mktg_gold)"
   psql -d "${DB}" -q -v ON_ERROR_STOP=1 -v history_days="${DAYS}" -f "${HERE}/01_marketing_schema.sql"
   echo "seed: generating employee-experience data (hr_gold)"
