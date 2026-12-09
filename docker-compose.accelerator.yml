@@ -20,6 +20,8 @@
 #   * every published port binds to 127.0.0.1 and is configurable
 #   * adds upstream's MCP server (upstream ships it but does not compose it)
 #   * adds the synthetic warehouse seed job and the guardrail gateway
+#   * routes every model call through a pacing proxy (aoa-model-gate), because
+#     the free build.nvidia.com tier refuses bursts above ~40 requests/minute
 
 name: aoa
 
@@ -50,13 +52,32 @@ services:
     ports: !reset []
     env_file: !override
       - ../../.env
+    environment: &model-routing
+      # Every model call goes through the pacing gate (see model-gate/app.py).
+      DEFAULT_MODELS_ENDPOINT: http://aoa-model-gate:8090/v1
+      REASONING_ENDPOINT: http://aoa-model-gate:8090/v1
+      NON_REASONING_ENDPOINT: http://aoa-model-gate:8090/v1
+      EMBED_ENDPOINT: http://aoa-model-gate:8090/v1
+      RERANK_ENDPOINT: http://aoa-model-gate:8090/v1/retrieval/${RERANK_MODEL:-nvidia/nemotron-3.5-rerank-8b}/reranking
+      # A call may queue behind the gate's pacing or wait out a quota window;
+      # upstream's 120 s default would abandon it and send another request.
+      LLM_INVOKE_TIMEOUT_S: ${LLM_INVOKE_TIMEOUT_S:-360}
+      # Smaller fan-out keeps queues short. Pacing, not these, protects the quota.
+      PII_LLM_MAX_WORKERS: ${PII_LLM_MAX_WORKERS:-3}
+      SEMANTIC_LLM_MAX_INFLIGHT: ${SEMANTIC_LLM_MAX_INFLIGHT:-4}
+    depends_on:
+      aoa-model-gate:
+        condition: service_started
 
   ingestion-service:
     container_name: aoa-ingestion
     ports: !reset []
     env_file: !override
       - ../../.env
+    environment: *model-routing
     depends_on:
+      aoa-model-gate:
+        condition: service_started
       # Ingestion sweeps the source databases once at startup, so the synthetic
       # warehouse has to exist before it starts.
       aoa-seed:
@@ -68,6 +89,26 @@ services:
       - "127.0.0.1:${AOA_UI_PORT:-3000}:3000"
     env_file: !override
       - ../../.env
+
+  # Pacing proxy in front of the model provider. Keeps the whole stack under
+  # the provider's per-minute quota and absorbs 429s by waiting and retrying.
+  # Not published on the host. See model statistics with:
+  #   .\scripts\stack.ps1 models
+  aoa-model-gate:
+    build:
+      context: ../../model-gate
+      dockerfile: Dockerfile
+    image: aoa-model-gate:latest
+    container_name: aoa-model-gate
+    restart: unless-stopped
+    environment:
+      AOA_MODEL_UPSTREAM: ${AOA_MODEL_UPSTREAM:-https://integrate.api.nvidia.com}
+      AOA_MODEL_UPSTREAM_RETRIEVAL: ${AOA_MODEL_UPSTREAM_RETRIEVAL:-https://ai.api.nvidia.com}
+      AOA_MODEL_RPM: ${AOA_MODEL_RPM:-35}
+      AOA_MODEL_BURST: ${AOA_MODEL_BURST:-3}
+      AOA_MODEL_MAX_RETRY_WAIT_S: ${AOA_MODEL_MAX_RETRY_WAIT_S:-240}
+      # Reasoning models need room to think; smaller chat budgets are raised.
+      AOA_MODEL_MIN_MAX_TOKENS: ${AOA_MODEL_MIN_MAX_TOKENS:-2048}
 
   # Upstream's read-only MCP server. Not published on the host: the gateway is
   # the only way in.

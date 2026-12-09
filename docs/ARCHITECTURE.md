@@ -33,6 +33,7 @@ flowchart TB
     dw[("enterprise_dw<br/>mktg_gold, hr_gold")]
   end
 
+  gate["Model gate<br/>pacing · 429 retry · stats"]
   nim["Model endpoints<br/>(NVIDIA API catalog or any OpenAI-compatible)"]
 
   human -- "MCP + OAuth sign-in" --> gw
@@ -50,8 +51,9 @@ flowchart TB
   ing -- "SELECT only (aoa_reader)" --> dw
   seed -- "creates" --> dw
   packs -. "registered as SQL attributes by bootstrap" .-> fe
-  be --> nim
-  ing --> nim
+  be --> gate
+  ing --> gate
+  gate --> nim
 ```
 
 Only two ports are published on the host, both bound to `127.0.0.1`: the web app and the gateway. Upstream's backend and ingestion ports are deliberately not published (upstream's own compose file publishes them): the backend trusts whatever `x-auto-ontology-user-id` it is sent, and the ingestion service has no authentication.
@@ -116,6 +118,15 @@ sequenceDiagram
 | Redaction | `LineRedactor` | E-mail addresses masked in every proxied response, safe across chunk boundaries. A backstop, not the primary control |
 | Policy | `mcp-gateway/policy.py` | `AUTO_EXECUTE` / `ESCALATE` / `DENY` from YAML thresholds; per-action, percentage, daily-cumulative, confidence, evidence and PII-segment checks |
 | Audit | `var/audit/audit.jsonl` | One JSON line per decision with identity, route, tools, outcome, reasons and policy hash. Never tokens or request bodies |
+
+### Model gate
+
+Every model call from upstream's backend and ingestion service goes through `aoa-model-gate`; the overlay points all four model endpoints (reasoning, non-reasoning, embedding, rerank) at it. It exists because of what the free build.nvidia.com tier does under load, measured against a real key:
+
+- about 40 requests per minute are accepted; a burst above that is refused with `429` and the key stays refused for a while
+- upstream fans calls out in parallel (PII classification, compilation), its client library tries up to three request formats per structured call, and its own retries back off for only a few seconds
+
+Unpaced, the first ingest after adding a key failed most PII classifications within seconds. The gate shares one token bucket across every caller (`AOA_MODEL_RPM`, default 35), waits out any `429` that still arrives instead of returning it, and reports counts through `.\scripts\stack.ps1 models`. It holds no credentials. The overlay also lowers upstream's fan-out and raises its per-call timeout so a queued call is not abandoned.
 
 ### Semantic packs and drift
 

@@ -16,6 +16,7 @@ Auto Ontology builds a semantic layer over your databases and answers questions 
 | **KPI definitions** | SQL attributes you certify in the UI | Version-controlled KPI packs: each metric is complete SQL with a golden value, plus the wrong-but-plausible queries it must not be confused with. A verifier fails on drift, with no model involved |
 | **Identity** | Sign-in and two roles (admin, viewer) | A gateway that only passes requests whose declared identity matches a verified one, and never lets an admin account be used for agent traffic |
 | **Cost control** | None per caller | Per-identity budgets on tool calls and on questions |
+| **Model quota** | Parallel model calls that exhaust a free-tier key within seconds | A pacing proxy that keeps all model traffic under the provider's per-minute quota and absorbs `429` refusals by waiting |
 | **Exposure** | Backend ports published without authentication; fixed host ports | Backend ports closed, everything on loopback, free ports picked automatically, read-only source access |
 | **Actions** | Read-only by design | A deterministic policy engine that decides auto-execute, escalate or deny for an agent's proposed action |
 | **Evidence** | SQL returned with each answer | An audit line for every gateway decision |
@@ -224,6 +225,7 @@ auto-ontology-accelerator/
 ├── semantic-packs/                  certified KPI definitions with goldens and traps
 ├── policies/                        thresholds for autonomous actions
 ├── mcp-gateway/                     guardrail gateway (FastAPI) and its tests
+├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          tiered-autonomy marketing diagnostic agent
 ├── tools/                           pack verifier, bootstrap, tools image
 ├── docs/                            ARCHITECTURE.md, GAPS.md
@@ -237,6 +239,7 @@ auto-ontology-accelerator/
 | Start / stop | `.\scripts\stack.ps1 up` · `.\scripts\stack.ps1 down` |
 | Status and logs | `.\scripts\stack.ps1 ps` · `.\scripts\stack.ps1 logs aoa-gateway` |
 | Show URLs | `.\scripts\stack.ps1 urls` |
+| Model-call statistics (requests, 429s absorbed, time spent waiting) | `.\scripts\stack.ps1 models` |
 | Regenerate the warehouse | `.\scripts\stack.ps1 reseed` |
 | pgAdmin as well | `.\scripts\stack.ps1 up -Tools` |
 | Delete everything, including data | `.\scripts\stack.ps1 destroy` |
@@ -247,6 +250,7 @@ auto-ontology-accelerator/
 - **The first build fails on a download.** Upstream's images pull several hundred megabytes of dependencies. Run `.\scripts\stack.ps1 up` again; finished layers are cached.
 - **A container exits with `entrypoint.sh: No such file or directory`.** Upstream was cloned with Windows line-ending conversion. `.\scripts\setup.ps1` detects and repairs this; run it, then `.\scripts\stack.ps1 up` to rebuild. Always let the setup script do the clone.
 - **The UI loads without its left navigation.** A stale session cookie. Clear site data for the UI's address and sign in again.
+- **Compilation is slow.** On the free tier the model gate paces all model calls to about 35 a minute, so a first compilation takes a while. `.\scripts\stack.ps1 models` shows progress. With a paid or self-hosted endpoint, raise `AOA_MODEL_RPM` in `.env`.
 - **Chat says it cannot answer.** The ontology is not compiled. Check the key in `.env`, then **Settings → Semantic Compilation**.
 - **Changed the key or `.env`.** `.\scripts\stack.ps1 restart`
 - More: upstream's [troubleshooting guide](https://github.com/NVIDIA/auto-ontology/blob/main/skills/nvidia-ontology-setup/references/troubleshooting.md).

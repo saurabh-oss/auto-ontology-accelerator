@@ -32,6 +32,7 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Agent | Printed hard-coded "results"; never called MCP; enforced its own threshold in its own code | Fixed: queries through the gateway as a non-admin identity, policy decided by the gateway |
 | Ports | Fixed host ports 3000/3001/3002/5432/8080 collide with common local services, and upstream publishes the unauthenticated backend ports | Fixed: free ports chosen at setup, loopback-only, backend ports unpublished |
 | Reproducibility | `git pull` of upstream's moving `main`; exact-pinned Python packages with no wheels for current Python | Fixed: upstream pinned by commit; bounded version ranges; tools run in a container |
+| Model quota | Upstream defaults to parallel model calls with short retries; on the free tier the first ingest after adding a key had most PII classifications fail with `429` within seconds | Fixed: `aoa-model-gate` paces all model traffic under the quota and retries `429`s |
 | Windows checkout | Git for Windows converts LF to CRLF by default. Upstream's images embed shell scripts, so a default clone builds images whose containers exit with `entrypoint.sh: No such file or directory` | Fixed: setup clones upstream with `core.autocrlf=false` and repairs an existing clone |
 | Repository hygiene | No license, no `.gitignore` (so `.env` would have been committed), no tests | Fixed: Apache-2.0, NOTICE, ignore rules, gateway test suite, pack verifier |
 | Naming | Sample data and docs named a real company and used look-alike e-mail domains | Fixed: fictional company, reserved `.example` domains |
@@ -48,11 +49,13 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R4. Single source of truth for KPI definitions.** Packs are hand-written. The intended direction is to generate them from the platform's governed metric layer and to export them as Apache Ossie YAML, the interchange format upstream supports.
 
-**R5. Real cost budgets.** Budgets count calls. Token and warehouse-credit accounting need signals upstream does not expose per question today.
+**R5. Real cost budgets.** Budgets count calls. The model gate sees every model request and could attribute tokens per question, but does not yet. Token and warehouse-credit accounting need signals upstream does not expose per question today.
 
 **R6. Shared state.** Budgets, daily policy totals and identity caches are in process memory.
 
 **R7. Broader redaction.** Only e-mail patterns are masked at the gateway. Upstream's PII tags are not yet used to drive masking.
+
+**R7a. PII tagging quality on the default model.** With the model gate's token floor, upstream's classifier ran on 57 of 64 warehouse columns, and 7 fell back to manual review. It tagged all five genuinely personal columns (names and e-mail addresses), plus employee identifiers and HR dates (defensible), plus clear false positives such as budget caps, product-line codes and task statuses. It errs towards over-tagging, which is the safe direction, but tags need review before they drive masking.
 
 **R8. Hire-to-retire concierge.** The analytical side exists (`hr_gold`, the employee-experience pack). Mock action tools for HR and IT systems, a routing agent, and confirmation for high-stakes actions are not built.
 

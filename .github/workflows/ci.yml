@@ -1,7 +1,8 @@
 name: ci
 
-# Runs the two checks that need neither NVIDIA Auto Ontology nor a model key:
-# the gateway's guardrail tests and the KPI pack drift check.
+# Runs the checks that need neither NVIDIA Auto Ontology nor a model key:
+# the gateway's guardrail tests, the model gate's tests and the KPI pack drift
+# check.
 
 on:
   push:
@@ -23,6 +24,18 @@ jobs:
       - run: pip install -r mcp-gateway/requirements-dev.txt
       - run: pytest -q
         working-directory: mcp-gateway
+
+  model-gate:
+    name: Model gate tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r model-gate/requirements-dev.txt
+      - run: pytest -q
+        working-directory: model-gate
 
   packs:
     name: KPI pack drift check

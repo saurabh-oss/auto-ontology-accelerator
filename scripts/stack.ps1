@@ -11,6 +11,7 @@
   .\scripts\stack.ps1 restart       # recreate containers (after editing .env)
   .\scripts\stack.ps1 reseed        # drop and regenerate the synthetic warehouse
   .\scripts\stack.ps1 urls
+  .\scripts\stack.ps1 models      # model-call statistics from the pacing gate (429s absorbed, waits)
   .\scripts\stack.ps1 down          # stop, keep data
   .\scripts\stack.ps1 destroy       # stop and DELETE all volumes (asks first; -Yes to skip)
   .\scripts\stack.ps1 compose <any docker compose arguments>
@@ -22,7 +23,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$actions = "up", "down", "build", "ps", "logs", "restart", "reseed", "destroy", "urls", "compose"
+$actions = "up", "down", "build", "ps", "logs", "restart", "reseed", "destroy", "urls", "models", "compose"
 $action = if ($args.Count -gt 0) { [string]$args[0] } else { "up" }
 if ($actions -notcontains $action) {
     throw "Unknown action '$action'. Use one of: $($actions -join ', ')."
@@ -84,6 +85,12 @@ switch ($action) {
     "down"    { Invoke-Compose @("down") }
     "urls"    { Show-Urls }
     "compose" { Invoke-Compose $rest }
+    "models" {
+        $py = "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/stats').read().decode())"
+        $raw = & docker exec aoa-model-gate python -c $py
+        if ($LASTEXITCODE -ne 0) { throw "The model gate is not running. Start the stack first." }
+        $raw | ConvertFrom-Json | ConvertTo-Json -Depth 5
+    }
     "reseed" {
         $env:AOA_DW_FORCE_RELOAD = "1"
         try { Invoke-Compose @("run", "--rm", "aoa-seed") } finally { Remove-Item Env:AOA_DW_FORCE_RELOAD -ErrorAction SilentlyContinue }
