@@ -31,8 +31,9 @@ This repository (`auto-ontology-accelerator`) is an enterprise boilerplate and P
 | Gateway tests | `docker run --rm -v "${PWD}/mcp-gateway:/src:ro" python:3.12-slim sh -c "cp -r /src /t && cd /t && pip install -q -r requirements-dev.txt && pytest -q"` |
 | Run the sample agent | `.\scripts\run_agent.ps1 -Evidence certified-sql` |
 | Regenerate the synthetic warehouse | `.\scripts\stack.ps1 reseed` |
+| Regenerate the website screenshots in the README | `.\scripts\site_screenshots.ps1` |
 
-Do not claim a capability in `README.md` that is not implemented and tested; record open items in `docs/GAPS.md` instead. The same applies to the project website in `./site` (plain HTML/CSS/JS, no build step, deployed by `.github/workflows/pages.yml`): every number and response it shows comes from a real run, so update it when the README's verified table changes.
+Do not claim a capability in `README.md` that is not implemented and tested; record open items in `docs/GAPS.md` instead. The same applies to the project website in `./site` (plain HTML/CSS/JS, no build step, deployed by `.github/workflows/pages.yml`): every number and response it shows comes from a real run, so update it when the README's verified table changes. After changing `./site`, run `scripts/site_screenshots.ps1` so the pictures in the README (`docs/images/site-*.png`) match. `docs/ENTERPRISE_ADOPTION.md` labels every claim as verified here, in upstream, or to build; keep those labels honest when either side changes.
 
 ## Common Developer Tasks for Claude Code
 - Add a new synthetic industry dataset in `./synthetic-data/` and corresponding KPI pack in `./semantic-packs/`.

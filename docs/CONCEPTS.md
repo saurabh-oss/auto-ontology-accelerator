@@ -102,4 +102,5 @@ The pieces that do this:
 
 - [README](../README.md): run it yourself in four commands
 - [ARCHITECTURE.md](ARCHITECTURE.md): how the pieces connect, and the trust model
+- [ENTERPRISE_ADOPTION.md](ENTERPRISE_ADOPTION.md): a plan for using it on Databricks, Snowflake or BigQuery, alongside the platform's own semantic layer
 - [GAPS.md](GAPS.md): what is not solved yet

@@ -6,6 +6,8 @@ Auto Ontology builds a semantic layer over your databases and answers questions 
 
 **[Project website](https://saurabh-oss.github.io/auto-ontology-accelerator/)** — interactive walkthrough of the traps, the gateway's checks and the policy tiers.
 
+[![The project website: "Let agents ask your data. Not guess at it." with a live view of a request passing the gateway's five checks](docs/images/site-hero.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/)
+
 ## New here? The idea in one minute
 
 - **An ontology** is the agreed map between business words and data: what "revenue" or "customer" means, where it lives, and how it is calculated. Without one, the same question has several honest answers. In this project's sample data, "how many customers do we have?" is 2,500, 1,604, 1,282 or 856, depending on the definition.
@@ -13,6 +15,8 @@ Auto Ontology builds a semantic layer over your databases and answers questions 
 - **This project** adds what the map does not: tested KPI definitions, a gateway that checks who is asking and how much, and a policy gate between an agent's answer and an action. Auto Ontology gives an agent a map; this adds the rules of the road.
 
 [`docs/CONCEPTS.md`](docs/CONCEPTS.md) explains all three from scratch, with real-life examples.
+
+**Thinking of using it on your own platform?** [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) is a phased plan for Databricks with Unity Catalog, Snowflake, BigQuery and others. It covers how this works alongside the platform's own semantic layer (it does not replace it), and it marks what has been tested, what upstream supports, and what you would still have to build.
 
 > **Status: proof of concept.** It runs on one machine with Docker. It is not production software. See [what has been verified](#what-has-been-verified) and [`docs/GAPS.md`](docs/GAPS.md).
 >
@@ -47,6 +51,25 @@ flowchart LR
 ```
 
 Full detail, including the trust model and request flows: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## A look at the website
+
+The [project website](https://saurabh-oss.github.io/auto-ontology-accelerator/) explains the same ideas interactively. Every number and response on it comes from a real run of this repository. Click a picture to open that part of the site.
+
+| | |
+| :---: | :---: |
+| [![A real table shown with its cryptic column names replaced by the names and meanings Auto Ontology generated](docs/images/site-start-here.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#basics) | [![Four real-life cases where one word has several correct numbers, including four counts of "customers" from this project's data](docs/images/site-same-word.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#basics) |
+| **What an ontology is.** One real table, before and after | **Why it matters.** The same word, different numbers |
+| [![Side by side: the query a model writes returns 13.55, the certified definition returns 3.54](docs/images/site-traps.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#problem) | [![Three levels compared: a model alone, with Auto Ontology, and with this project](docs/images/site-levels.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#basics) |
+| **The problem.** A plausible query, the wrong number | **What this project adds**, level by level |
+| [![Architecture diagram: people and agents reach Auto Ontology only through the guardrail gateway](docs/images/site-architecture.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#architecture) | [![The gateway refusing a request whose declared identity does not match its credential](docs/images/site-gateway.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#gateway) |
+| **Architecture.** One door in, read-only all the way down | **The gateway.** A spoofed identity is refused |
+
+[![The policy simulator: a proposed budget shift of $4,357 is within every autonomous bound and is auto-executed](docs/images/site-policy.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#policy)
+
+**Policy in the loop.** The agent proposes; thresholds in a file decide.
+
+The pictures are generated from `site/` by `.\scripts\site_screenshots.ps1`.
 
 ## Quickstart (Windows 10/11)
 
@@ -231,7 +254,7 @@ auto-ontology-accelerator/
 ├── docker-compose.accelerator.yml   overlay applied on top of upstream's compose file
 ├── upstream.lock                    upstream commit this was built and tested against
 ├── .env.example                     every setting, documented
-├── scripts/                         setup, stack, bootstrap, verify_packs, run_agent (PowerShell)
+├── scripts/                         setup, stack, bootstrap, verify_packs, run_agent, site_screenshots (PowerShell)
 ├── synthetic-data/                  warehouse generator (SQL) and the seed job
 ├── semantic-packs/                  certified KPI definitions with goldens and traps
 ├── policies/                        thresholds for autonomous actions
@@ -239,7 +262,7 @@ auto-ontology-accelerator/
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          tiered-autonomy marketing diagnostic agent
 ├── tools/                           pack verifier, bootstrap, tools image
-├── docs/                            CONCEPTS.md, ARCHITECTURE.md, GAPS.md
+├── docs/                            CONCEPTS.md, ARCHITECTURE.md, ENTERPRISE_ADOPTION.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
 ```
@@ -255,6 +278,7 @@ auto-ontology-accelerator/
 | Regenerate the warehouse | `.\scripts\stack.ps1 reseed` |
 | pgAdmin as well | `.\scripts\stack.ps1 up -Tools` |
 | Delete everything, including data | `.\scripts\stack.ps1 destroy` |
+| Regenerate the README's website pictures (needs Edge or Chrome) | `.\scripts\site_screenshots.ps1` |
 | Move to a newer upstream | put the commit in `upstream.lock`, then `setup.ps1` and `stack.ps1 up` |
 
 ## Troubleshooting

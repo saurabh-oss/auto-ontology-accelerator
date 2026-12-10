@@ -1,0 +1,226 @@
+# Adopting this in an enterprise: a plan
+
+This page is for a data platform lead, architect or engineer who has run the project on a laptop and wants to know what it would take to use it on real data: on Databricks with Unity Catalog, on Snowflake, on BigQuery, or across several of them. It also answers the question that comes up first: does this work alongside the platform's own semantic layer, or replace it?
+
+Read [CONCEPTS.md](CONCEPTS.md) first if "ontology" and "semantic layer" are new terms.
+
+## The short answer
+
+- **It does not replace your catalog.** Unity Catalog, Snowflake Horizon or BigQuery IAM stay in charge of who can read which table, row and column. Auto Ontology reads through them with ordinary `SELECT` access.
+- **It does not replace your metric layer.** If you already define metrics in Unity Catalog metric views, Snowflake semantic views, dbt or LookML, those stay the source of truth. This project's KPI packs should point at them or be generated from them, never compete with them.
+- **It adds two things the platform layers do not give you.** An automatically drafted map of the tables nobody has documented yet (from NVIDIA Auto Ontology), and controls around agents: tested definitions, verified identity, budgets, an audit trail and a policy gate before any action (from this repository).
+
+## How much of this has been tested
+
+This project has only ever been run against the PostgreSQL warehouse it generates. Nothing on this page beyond that has been run by this project. Each claim below carries one of three labels so you can tell what you are relying on.
+
+| Label | Meaning |
+| --- | --- |
+| **Verified here** | Run and checked in this repository. See the [verified table](../README.md#what-has-been-verified). |
+| **In upstream** | Present in NVIDIA Auto Ontology's code or documentation at the commit in [`upstream.lock`](../upstream.lock). Read, not run, by this project. |
+| **To build** | Does not exist. A work item for whoever adopts this, listed in [the work list](#what-you-would-have-to-build). |
+
+Statements about Databricks, Snowflake and other vendors' products come from their public documentation as of December 2026 and are linked under [Sources](#sources). Check the current documentation before depending on a preview feature.
+
+## Four layers, four jobs
+
+Most confusion about "sync or replace" comes from treating four different jobs as one.
+
+| Layer | Its job | Examples | Who owns it after adoption |
+| --- | --- | --- | --- |
+| **Catalog and governance** | Who may read what; row filters, column masks, lineage | Unity Catalog, Snowflake Horizon, BigQuery IAM | The platform. Unchanged |
+| **Metric layer** | One governed calculation per business metric, run by the engine | Unity Catalog metric views, Snowflake semantic views, dbt Semantic Layer, LookML, Power BI semantic models | The platform, where one exists |
+| **Ontology** | Business names, meanings and joins for every table, including the ones no metric covers; retrieval for natural-language questions | NVIDIA Auto Ontology | Auto Ontology, reviewed by your experts |
+| **Agent controls** | Tests on definitions, identity, budgets, audit, policy before actions | This repository | You |
+
+The first two layers are about data. The last two are about letting software ask questions of that data without supervision. A platform metric layer tells an engine how to calculate ROAS. It does not tell you whether the agent that just proposed moving $29,000 used that calculation, who the agent was acting for, or whether the move is within its authority.
+
+### Where Auto Ontology overlaps with what you have
+
+Auto Ontology answers natural-language questions, and so do Databricks Genie, Snowflake Cortex Analyst and Microsoft Fabric data agents. That overlap is real. A fair way to choose:
+
+| Prefer the platform's own assistant when | Prefer Auto Ontology when |
+| --- | --- |
+| Your data is on one platform and stays there | Questions span several engines (it connects to eleven) |
+| The questions are covered by metrics you have already modelled | Most tables are undocumented and nobody has time to model them by hand |
+| You want a vendor-supported service | You need to run it yourself, with your own model endpoints, inside your network |
+| | You want agents to reach it over MCP with your own controls in front |
+
+You do not have to decide on opinion. The KPI packs here are a set of questions with known-correct answers and known-wrong ones. Point any answering engine at the same data and score it against them.
+
+## Three ways to keep definitions in one place
+
+A metric defined twice will drift. Pick one of these per domain and write the choice down.
+
+### Pattern A: the platform's metric layer is the source of truth
+
+Use this wherever a metric layer already exists. It is the recommended pattern on Databricks and Snowflake.
+
+1. Metrics stay defined in the platform (for example a Unity Catalog metric view).
+2. The KPI pack does not restate the formula. Its `sql` calls the platform object, so the calculation lives in exactly one place. On Databricks that is a query using `MEASURE()` against the metric view.
+3. The pack still adds what the platform does not: a golden value, the trap queries, and the `guards` that the policy engine checks an agent's evidence against.
+4. Auto Ontology receives each pack entry as a certified SQL attribute, so an agent that asks for ROAS retrieves the query that calls the metric view.
+
+Status: packs, goldens, traps, guards and registration are **verified here** on PostgreSQL. Calling a Unity Catalog metric view or a Snowflake semantic view from a pack is **to build**. Two things need testing first: whether upstream's SQL validation accepts `MEASURE()`, and whether its Databricks connector lists a metric view at all. Its code reads tables, views, columns, comments and constraints, and contains nothing specific to metric views.
+
+### Pattern B: the KPI packs are the source of truth
+
+Use this where no metric layer exists yet. The packs in git hold the full SQL, as they do in this repository today. When the platform's metric layer arrives, move to pattern A; until then, the packs are reviewed and versioned like code.
+
+Status: **verified here**.
+
+### Pattern C: an interchange format in the middle
+
+Use this when several tools each hold definitions, for example dbt for modelling, a platform metric layer for BI and Auto Ontology for agents.
+
+[Apache Ossie](https://ossie.apache.org/) (incubating; formerly Open Semantic Interchange) is a vendor-neutral YAML format for datasets, relationships and metrics. Auto Ontology imports and exports it under **Settings → Import / Export** and at `POST /api/model/import` and `POST /api/model/export`. The [Ossie converters repository](https://github.com/apache/ossie-converters) holds converters for Databricks metric views, Snowflake, dbt, LookML, Power BI and Auto Ontology itself.
+
+```mermaid
+flowchart LR
+  dbt["dbt semantic models"] <--> ossie
+  uc["Unity Catalog<br/>metric views"] <--> ossie
+  sf["Snowflake<br/>semantic views"] <--> ossie
+  ossie(("Apache Ossie<br/>YAML"))
+  ossie <--> ao["Auto Ontology<br/>terms and SQL attributes"]
+  ossie -. "to build" .-> packs["KPI packs<br/>goldens · traps · guards"]
+```
+
+Status: Ossie import and export are **in upstream**. Generating KPI packs from an Ossie file is **to build** (open item R4 in [GAPS.md](GAPS.md)). The converters are incubating code and do not all work in both directions, so check the one you need before planning around it.
+
+## Reference plan: Databricks with Unity Catalog
+
+```mermaid
+flowchart LR
+  people["People<br/>MCP client or web UI"] -- "SSO" --> gw
+  agents["Unattended agents"] -- "API token" --> gw
+  gw["Guardrail gateway<br/>identity · budget · policy · audit"] --> ao["NVIDIA Auto Ontology<br/>(unmodified)"]
+  ao -- "SQL warehouse<br/>SELECT only" --> uc
+  subgraph dbx["Databricks"]
+    uc["Unity Catalog<br/>grants · row filters · masks"] --> gold[("Gold tables")]
+    mv["Metric views"] --> gold
+  end
+  ao --> gate["Model gate"] --> models["Model endpoint<br/>you choose"]
+  packs[("KPI packs in git")] -. "certified SQL" .-> ao
+  packs -. "calls" .-> mv
+  policies[("Policy files in git")] -.-> gw
+```
+
+The plan has five phases. Each ends with a check that tells you whether to continue.
+
+### Phase 0: run it as shipped
+
+Follow the [Quickstart](../README.md#quickstart-windows-1011) on a laptop with the synthetic warehouse. Run the pack verifier, the agent and the guardrail probes.
+
+**Done when** the team that will own this can explain why the spoofed-identity request is refused and why the $29,117 proposal is escalated.
+
+### Phase 1: a read-only pilot on one domain
+
+Pick one domain with a clear owner and five to ten metrics people argue about. Marketing attribution and finance are typical.
+
+1. **Create a service principal for Auto Ontology.** Grant it `USE CATALOG`, `USE SCHEMA` and `SELECT` on the gold schemas for that domain only, and permission to use one SQL warehouse. Nothing else. Auto Ontology never needs write access.
+2. **Add the connection.** Upstream's Databricks connector takes a URL of the form `databricks://token:<access-token>@<workspace-host>/<catalog>?http_path=<sql-warehouse-path>`. One connection covers one catalog. Limit it further with the schema allowlist and the table allow and deny patterns on the connection. **In upstream.**
+3. **Improve what the catalog says before you compile.** The connector reads table and column comments and uses them as descriptions, and reads declared primary and foreign keys. Every comment and constraint you add in Unity Catalog is one less thing a model has to guess. It does not read Databricks query history, so that source of hints is unavailable here. **In upstream.**
+4. **Choose where model calls go.** During compilation, column names and sampled values from your tables are included in prompts. Send them only to an endpoint you are allowed to send that data to: a self-hosted NIM, or a hosted endpoint covered by your agreements. Set it with `AOA_MODEL_UPSTREAM` in `.env`. Upstream also has settings that reduce what is scanned (distinct-value scanning, and `PREVENT_SEMANTIC_FK_DB_QUERIES`).
+5. **Compile, then review.** Switch on semantic compilation. Have the domain owner read every generated term and description and certify the ones that are right. Expect corrections: in this project's run, the PII classifier tagged budget caps and task statuses as personal data.
+6. **Write the KPI pack.** One entry per metric, in Databricks SQL, following pattern A or B. Add the trap queries your analysts already know about. Add a `guard` for every filter that must always apply.
+7. **Pin the golden values to data that does not move.** The synthetic warehouse is deterministic, which is why its goldens are stable. Production data changes daily. Compute each golden over a closed period, such as last fiscal quarter, or over a frozen fixture schema.
+8. **Run the verifier against Databricks.** **To build:** `tools/packs.py` connects with a PostgreSQL driver today. It needs a Databricks connection option. The comparison logic does not change.
+9. **Put the gateway in front** and give pilot users non-admin accounts.
+
+**Done when** the verifier passes in CI against Databricks, and the domain owner agrees that answers to twenty real questions match what an analyst would have produced.
+
+### Phase 2: identity and per-person access
+
+In the pilot every query runs as one service principal, so every user sees what that principal sees. That is acceptable for a non-sensitive domain and not for HR or finance.
+
+1. **Turn on single sign-on** in Auto Ontology (**Settings → Single Sign-On**) against your identity provider. **In upstream.**
+2. **Run queries as the signed-in person.** Upstream's Databricks connection has an option, "Authenticate as signed-in user". With it on, the user's SSO token is exchanged for a short-lived Databricks token, and the query runs with that person's own Unity Catalog grants, row filters and column masks. This needs a federation policy in the Databricks account that trusts your identity provider. If the exchange fails, the request is refused; it does not fall back to the shared credential. **In upstream.** At the pinned commit, Databricks is the only connector with this option.
+3. **Decide how unattended agents get access.** An agent authenticates with an API token and has no SSO token to exchange. Once any connection uses per-person access, upstream's code refuses every question that arrives without one. So an agent needs either a token from your identity provider for its own service identity, or a separate Auto Ontology deployment whose connection runs as a service principal with exactly the Unity Catalog grants that agent is entitled to. Neither has been tried. **To build and test.**
+4. **Carry the sign-in through the gateway.** The gateway verifies the caller against upstream today. Whether it passes through everything per-person access needs has not been tested. **To build and test.**
+5. **Move gateway state out of memory.** Budgets and daily policy totals live in the gateway process (R6 in [GAPS.md](GAPS.md)). More than one gateway replica needs a shared store.
+
+**Done when** two users with different Unity Catalog grants ask the same question and each sees only their own rows, and the audit log shows who asked.
+
+### Phase 3: actions
+
+Until now everything is read-only. This phase lets an agent propose a change in another system.
+
+1. **Write the policy for one action** in [`policies/`](../policies/), with the finance or operations owner: the per-action cap, the share-of-budget limit, the daily total and the confidence floor. Start with every action escalating, then loosen.
+2. **Connect the real action.** The sample agent's "execution" is a line written to a file. Replace it with a call to the real system, made only after the gateway returns `AUTO_EXECUTE`.
+3. **Give escalations somewhere to go.** They are written to a file that nothing reads (R9). Send them to the approval tool your teams already use.
+4. **Keep the evidence rule.** Require evidence SQL with every proposal, and keep the guards. They caught a dropped filter in this project that would have overstated ROAS as 5.53 instead of 4.05.
+
+**Done when** a month of proposals has run in escalate-only mode and the owner has reviewed which ones they would have approved.
+
+### Phase 4: production
+
+| Need | State |
+| --- | --- |
+| Kubernetes deployment of Auto Ontology | **In upstream:** a Helm chart and published images |
+| Kubernetes deployment of the gateway and model gate | **To build:** both have Dockerfiles; this repository deploys with Docker Compose only |
+| Secrets | **In upstream:** HashiCorp Vault for connection credentials. Without it, credentials are stored unencrypted in Auto Ontology's Postgres |
+| Tracing and metrics | **To build** (R10). The gateway writes structured audit lines only |
+| Cost budgets | **To build** (R5). Budgets count calls, not tokens or warehouse spend |
+| End-to-end tests in CI | **To build** (R12). CI runs unit tests and the pack check; nothing starts the full stack |
+| Scripts for Linux and macOS | **To build** (R11). Helper scripts are PowerShell; the containers are platform-neutral |
+| The model gate | Optional outside the free tier. Keep it if you want one place that sees and paces every model call; otherwise point upstream at your endpoint directly |
+
+## Other platforms
+
+The pattern is the same everywhere: a read-only credential scoped to one domain, an ontology compiled and reviewed, KPI packs verified in CI, the gateway in front. What differs is below. Everything in the "Auto Ontology" columns is **in upstream** and not run by this project, except PostgreSQL.
+
+| Platform | Connects | Runs queries as | Reads query history | Platform metric layer | Path between the two |
+| --- | --- | --- | --- | --- | --- |
+| **Databricks** | Yes, one catalog per connection | Service credential, or the signed-in person | No | Unity Catalog metric views | Pattern A, or Ossie |
+| **Snowflake** | Yes, password or key-pair | Service credential only | Yes | Semantic views | Pattern A, or Ossie |
+| **BigQuery** | Yes, service account; each query capped at 40 GiB billed by default | Service credential only | Yes, when a location is set | LookML in Looker | Ossie |
+| **Trino / Starburst** | Yes | Service credential only | No | None of its own; often dbt | Ossie from dbt |
+| **ClickHouse, MySQL, DuckDB and others** | Yes | Service credential only | Not checked | Usually dbt | Ossie from dbt |
+| **PostgreSQL** | Yes. **Verified here** | Service credential only | Current activity only | Usually dbt | Pattern B today |
+| **Microsoft Fabric, Synapse, SQL Server** | No connector at the pinned commit | — | — | Power BI semantic models, Fabric IQ ontology | Not available |
+
+Three consequences worth planning for:
+
+- **Outside Databricks, access is per service credential, not per person.** Give each audience its own Auto Ontology connection and credential, scoped by the platform's own roles, and do not put sensitive domains behind a shared one.
+- **On Snowflake, query history helps.** Upstream uses recent queries to propose SQL attributes, so the ontology starts closer to how analysts already calculate things.
+- **Compilation runs profiling queries on your warehouse.** Scope connections tightly and watch the first run's cost.
+
+## What you would have to build
+
+Ordered by when the plan above needs it.
+
+| # | Work item | Needed in | Open item |
+| --- | --- | --- | --- |
+| 1 | Pack verifier that can connect to Databricks, Snowflake or BigQuery | Phase 1 | — |
+| 2 | Bootstrap that does not assume the synthetic PostgreSQL warehouse (the connection step is hard-wired) | Phase 1 | — |
+| 3 | Test of pattern A: a pack entry that calls a metric view or semantic view | Phase 1 | R4 |
+| 4 | Pack generation from an Ossie file | Phase 1, pattern C | R4 |
+| 5 | Guards for time windows and grain, not only required filters | Phase 1 | R1 |
+| 6 | Per-person access through the gateway; a separate path for agents | Phase 2 | R2 |
+| 7 | Shared store for budgets and daily totals | Phase 2 | R6 |
+| 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |
+| 9 | Approval workflow integration | Phase 3 | R9 |
+| 10 | Kubernetes manifests, tracing, cost budgets, integration tests | Phase 4 | R5, R10, R12 |
+
+Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number.
+
+## Risks to settle before starting
+
+- **This is a proof of concept.** It has run on one machine. Treat the plan above as a route, not a guarantee.
+- **Data reaches the model endpoint.** Column names and sampled values during compilation, and question text and query results during answering. Choose the endpoint first.
+- **Answers are generated and vary between runs.** The same question has occasionally returned no SQL, and a reworded time window is not caught by the guards (R1). Keep a human in the loop for anything that matters until your own measurements say otherwise.
+- **Upstream moves quickly.** This project pins one commit and never edits upstream's code. Budget time to move the pin and re-run the checks.
+- **Definitions in two places drift.** Choose pattern A, B or C per domain before writing the first pack.
+
+## Sources
+
+Upstream facts were read from `NVIDIA/auto-ontology` at the commit in [`upstream.lock`](../upstream.lock): `docs/connections.md`, `docs/authentication.md`, `docs/architecture.md`, `DEPLOYMENT.md` and the connectors under `auto_ontology/connectors/`.
+
+Vendor documentation, checked December 2026:
+
+- [Apache Ossie (incubating)](https://ossie.apache.org/) and its [converters](https://github.com/apache/ossie-converters)
+- [Unity Catalog metric views](https://docs.databricks.com/aws/en/metric-views) (Databricks)
+- [Databricks OAuth token federation](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-federation)
+- [CREATE SEMANTIC VIEW](https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view) (Snowflake)
+- [MetricFlow](https://github.com/dbt-labs/metricflow) (dbt)
+- [Fabric IQ overview](https://learn.microsoft.com/en-us/fabric/iq/overview) (Microsoft)

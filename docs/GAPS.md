@@ -76,7 +76,10 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 The design conversation that led to this repository contained statements about third-party products that this repository does not depend on and that have not been verified here. Treat them as leads, not facts, before repeating them:
 
-- that a specific warehouse vendor's catalog exposes its metric definitions for Auto Ontology to ingest as certified KPIs
 - that a second Spark engine can read and write the same governed tables with no copy, and the stated limits of that federation
-- the name and backing of the semantic-model interchange standard (upstream documents **Apache Ossie**)
 - that Auto Ontology "auto-generates 90%" of an ontology. Upstream makes no such claim; it publishes benchmark standings instead
+
+Two have since been checked, for [ENTERPRISE_ADOPTION.md](ENTERPRISE_ADOPTION.md):
+
+- **That a warehouse vendor's catalog exposes its metric definitions for Auto Ontology to ingest as certified KPIs.** Not directly. At the pinned commit, upstream's Databricks connector reads tables, views, columns, comments and declared keys from Unity Catalog and has no code for metric views. The route for metric definitions is the interchange format below.
+- **The name and backing of the interchange standard.** It is Apache Ossie, the name Open Semantic Interchange took when it entered the Apache Incubator in June 2026. Upstream imports and exports it, and the Ossie converters repository has converters for Databricks metric views, Snowflake, dbt and others. This project has not run any of them.
