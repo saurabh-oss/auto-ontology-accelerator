@@ -5,8 +5,9 @@ Idempotent; safe to re-run at any time.
   1. waits for Auto Ontology and signs in as the bootstrap admin
   2. switches on PII detection and registers the synthetic warehouse as a
      connection, using its SELECT-only role (this triggers catalog ingest)
-  3. creates a non-admin (viewer) account for the marketing agent, mints its API
-     token and registers the token's fingerprint with the gateway
+  3. creates a non-admin (viewer) account for every agent and approver named in
+     workflows/*.yaml, mints each an API token and registers the tokens'
+     fingerprints with the gateway under the role the contract gives them
   4. switches on semantic compilation
   5. once the ontology has compiled, registers every certified KPI from
      semantic-packs/ as a SQL attribute so agents retrieve that SQL
@@ -34,9 +35,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 API = os.environ.get("AOA_API_URL", "http://auto-ontology-frontend:3000").rstrip("/")
 ORIGIN = os.environ.get("APP_URL", "http://localhost:3000").rstrip("/")
-AGENT_EMAIL = os.environ.get("AOA_AGENT_USER_EMAIL", "marketing.agent@example.com")
-AGENT_ROLE = "marketing_agent"
-SECRETS = ROOT / "var" / "secrets" / "agent.json"
+SECRETS_DIR = ROOT / "var" / "secrets"
 REGISTRY = ROOT / "var" / "registry" / "agent-registry.json"
 
 
@@ -72,40 +71,69 @@ def sign_in(c: httpx.Client, email: str, password: str) -> bool:
     return c.post("/api/auth/sign-in/email", json={"email": email, "password": password}).status_code == 200
 
 
-def ensure_agent(admin: httpx.Client) -> str:
-    """Return a live API token for the agent account, creating both if needed."""
-    saved = json.loads(SECRETS.read_text(encoding="utf-8")) if SECRETS.exists() else {}
-    if saved.get("email") == AGENT_EMAIL and saved.get("token"):
+def contract_identities() -> list[dict[str, str]]:
+    """Every agent and approver the workflow contracts name, with its gateway role."""
+    found: dict[str, dict[str, str]] = {}
+    for path in sorted((ROOT / "workflows").glob("*.yaml")):
+        spec = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        people = [{**spec["agent"], "name": f"{spec['title']} agent"}]
+        people += [{**a, "name": f"{spec['title']} approver"} for a in spec.get("approvers") or []]
+        for person in people:
+            known = found.setdefault(person["identity"], {"identity": person["identity"], "role": person["role"], "name": person["name"]})
+            if known["role"] != person["role"]:
+                raise SystemExit(f"bootstrap: {person['identity']} is given two roles ({known['role']}, {person['role']}) in workflows/")
+    return list(found.values())
+
+
+def ensure_identity(admin: httpx.Client, email: str, name: str) -> str:
+    """Return a live API token for a non-admin account, creating both if needed."""
+    path = SECRETS_DIR / (email.split("@")[0] + ".json")
+    legacy = SECRETS_DIR / "agent.json"   # where earlier versions kept the marketing agent's token
+    saved: dict[str, Any] = {}
+    for candidate in (path, legacy):
+        if candidate.exists():
+            loaded = json.loads(candidate.read_text(encoding="utf-8"))
+            if loaded.get("email") == email:
+                saved = loaded
+                break
+    if saved.get("token"):
         probe = httpx.get(API + "/api/semantic-compilation/status", headers={"x-api-key": saved["token"]}, timeout=30.0)
         if probe.status_code == 200:
-            say(f"agent account {AGENT_EMAIL} and its API token already exist")
+            if not path.exists():
+                path.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+            say(f"account {email} and its API token already exist")
             return saved["token"]
 
     password = saved.get("password") or secrets.token_urlsafe(18)
-    with client() as agent:
-        if not sign_in(agent, AGENT_EMAIL, password):
+    with client() as user:
+        if not sign_in(user, email, password):
             invite = check(
-                admin.post("/api/invitations", json={"email": AGENT_EMAIL, "name": "Marketing Agent", "role": "viewer"}),
-                "inviting the agent account",
+                admin.post("/api/invitations", json={"email": email, "name": name, "role": "viewer"}),
+                f"inviting {email}",
             )
             token = invite["url"].rstrip("/").split("/")[-1].split("?")[0].split("=")[-1]
             check(admin.post(f"/api/invitations/{token}/accept", json={"password": password}), "accepting the invitation")
-            if not sign_in(agent, AGENT_EMAIL, password):
-                raise SystemExit("bootstrap: created the agent account but could not sign in as it")
-            say(f"created viewer account {AGENT_EMAIL}")
-        minted = check(agent.post("/api/api-tokens", json={"name": "aoa-marketing-agent"}), "minting the agent API token")
+            if not sign_in(user, email, password):
+                raise SystemExit(f"bootstrap: created the account {email} but could not sign in as it")
+            say(f"created viewer account {email}")
+        minted = check(user.post("/api/api-tokens", json={"name": "aoa-" + email.split("@")[0]}), f"minting an API token for {email}")
 
-    SECRETS.parent.mkdir(parents=True, exist_ok=True)
-    SECRETS.write_text(json.dumps({"email": AGENT_EMAIL, "password": password, "token": minted["token"]}, indent=2), encoding="utf-8")
-    say(f"minted an API token for {AGENT_EMAIL} (stored in var/secrets/agent.json, git-ignored)")
+    SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"email": email, "password": password, "token": minted["token"]}, indent=2), encoding="utf-8")
+    say(f"minted an API token for {email} (stored in var/secrets/{path.name}, git-ignored)")
     return minted["token"]
 
 
-def register_with_gateway(token: str) -> None:
+def register_with_gateway(admin: httpx.Client) -> None:
+    """Provision every identity the contracts name and tell the gateway its role."""
+    entries: dict[str, dict[str, str]] = {}
+    for person in contract_identities():
+        token = ensure_identity(admin, person["identity"], person["name"])
+        entries[hashlib.sha256(token.encode("utf-8")).hexdigest()] = {"identity": person["identity"], "role": person["role"]}
     REGISTRY.parent.mkdir(parents=True, exist_ok=True)
-    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    REGISTRY.write_text(json.dumps({fingerprint: {"identity": AGENT_EMAIL, "role": AGENT_ROLE}}, indent=2), encoding="utf-8")
-    say(f"registered the token fingerprint with the gateway as role '{AGENT_ROLE}'")
+    REGISTRY.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+    for entry in entries.values():
+        say(f"registered {entry['identity']} with the gateway as role '{entry['role']}'")
 
 
 def ensure_connection(admin: httpx.Client) -> None:
@@ -241,7 +269,7 @@ def main() -> int:
         ensure_connection(admin)
         publish_conventions(admin)
 
-        register_with_gateway(ensure_agent(admin))
+        register_with_gateway(admin)
 
         if not has_key:
             say("NVIDIA key is still the placeholder, so compilation was not enabled.")

@@ -8,7 +8,7 @@ Read [CONCEPTS.md](CONCEPTS.md) first if "ontology" and "semantic layer" are new
 
 - **It does not replace your catalog.** Unity Catalog, Snowflake Horizon or BigQuery IAM stay in charge of who can read which table, row and column. Auto Ontology reads through them with ordinary `SELECT` access.
 - **It does not replace your metric layer.** If you already define metrics in Unity Catalog metric views, Snowflake semantic views, dbt or LookML, those stay the source of truth. This project's KPI packs should point at them or be generated from them, never compete with them.
-- **It adds two things the platform layers do not give you.** An automatically drafted map of the tables nobody has documented yet (from NVIDIA Auto Ontology), and controls around agents: tested definitions, verified identity, budgets, an audit trail and a policy gate before any action (from this repository).
+- **It adds two things the platform layers do not give you.** An automatically drafted map of the tables nobody has documented yet (from NVIDIA Auto Ontology), and controls around agents: tested definitions, verified identity, budgets, an audit trail, and a decision layer before any action: declared limits, human approval of exceptions, and a record to widen those limits from (from this repository).
 
 ## How much of this has been tested
 
@@ -31,7 +31,7 @@ Most confusion about "sync or replace" comes from treating four different jobs a
 | **Catalog and governance** | Who may read what; row filters, column masks, lineage | Unity Catalog, Snowflake Horizon, BigQuery IAM | The platform. Unchanged |
 | **Metric layer** | One governed calculation per business metric, run by the engine | Unity Catalog metric views, Snowflake semantic views, dbt Semantic Layer, LookML, Power BI semantic models | The platform, where one exists |
 | **Ontology** | Business names, meanings and joins for every table, including the ones no metric covers; retrieval for natural-language questions | NVIDIA Auto Ontology | Auto Ontology, reviewed by your experts |
-| **Agent controls** | Tests on definitions, identity, budgets, audit, policy before actions | This repository | You |
+| **Agent controls** | Tests on definitions, identity, budgets, audit; and for actions, declared limits, approvals and a record of both | This repository | You |
 
 The first two layers are about data. The last two are about letting software ask questions of that data without supervision. A platform metric layer tells an engine how to calculate ROAS. It does not tell you whether the agent that just proposed moving $29,000 used that calculation, who the agent was acting for, or whether the move is within its authority.
 
@@ -145,12 +145,16 @@ In the pilot every query runs as one service principal, so every user sees what 
 
 Until now everything is read-only. This phase lets an agent propose a change in another system.
 
-1. **Write the policy for one action** in [`policies/`](../policies/), with the finance or operations owner: the per-action cap, the share-of-budget limit, the daily total and the confidence floor. Start with every action escalating, then loosen.
-2. **Connect the real action.** The sample agent's "execution" is a line written to a file. Replace it with a call to the real system, made only after the gateway returns `AUTO_EXECUTE`.
-3. **Give escalations somewhere to go.** They are written to a file that nothing reads (R9). Send them to the approval tool your teams already use.
-4. **Keep the evidence rule.** Require evidence SQL with every proposal, and keep the guards. They caught a dropped filter in this project that would have overstated ROAS as 5.53 instead of 4.05.
+[WORKFLOWS.md](WORKFLOWS.md) is the step-by-step guide for this phase. In outline:
 
-**Done when** a month of proposals has run in escalate-only mode and the owner has reviewed which ones they would have approved.
+1. **Declare one action** in [`policies/`](../policies/), with the finance or operations owner: its fields, the limits inside which it may run alone, who may approve an exception, and scenarios that prove each limit. Set `mode: shadow`, so every proposal goes to a human while the gateway records what it would have allowed. **Verified here** for two sample actions.
+2. **Write the workflow contract** in [`workflows/`](../workflows/) and rehearse it. On your platform the rehearsal needs a dataset with known incidents; this repository's rehearsal runs on its synthetic warehouse. **Verified here** on PostgreSQL only.
+3. **Connect the real action.** The sample agents' "execution" is a line written to a file. Replace it with a call to the real system, made only for a decision the gateway's ledger reports as executable. **To build.**
+4. **Give approvers a place to rule.** The gateway holds escalations in its decision ledger and enforces who may approve. Here approvers use a command-line script. Connect the approval tool your teams already use to the gateway's `/decisions` routes, and map identity-provider groups to approver roles (R9). **To build.**
+5. **Keep the evidence rule.** Require evidence SQL with every proposal, and keep the guards. They caught a dropped filter in this project that would have overstated ROAS as 5.53 instead of 4.05.
+6. **Move the ledger to a shared store** before running more than one gateway (R6). **To build.**
+
+**Done when** a month of proposals has run in shadow mode, the scorecard shows how often approvers agreed with policy, and the owner has replayed the limits they intend to enforce against that record.
 
 ### Phase 4: production
 
@@ -199,7 +203,7 @@ Ordered by when the plan above needs it.
 | 6 | Per-person access through the gateway; a separate path for agents | Phase 2 | R2 |
 | 7 | Shared store for budgets and daily totals | Phase 2 | R6 |
 | 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |
-| 9 | Approval workflow integration | Phase 3 | R9 |
+| 9 | Approval tool and identity-provider groups connected to the gateway's decision ledger; ledger in a shared store; real action connectors | Phase 3 | R6, R9, R9c |
 | 10 | Kubernetes manifests, tracing, cost budgets, integration tests | Phase 4 | R5, R10, R12 |
 
 Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number.

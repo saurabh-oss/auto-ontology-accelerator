@@ -19,12 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import create_app  # noqa: E402
 from guardrails import LineRedactor, Settings, redact, token_fingerprint  # noqa: E402
+from ledger import load, replay, scorecard  # noqa: E402
+from policy import PolicyEngine, run_scenarios  # noqa: E402
 
 API = "http://ao-frontend:3000"
 MCP = "http://ao-mcp:3003"
 AGENT_TOKEN = "auto_ontology_agent_live_token"
 UNREGISTERED_TOKEN = "auto_ontology_someone_elses_token"
 REVOKED_TOKEN = "auto_ontology_revoked_token"
+APPROVER_TOKEN = "auto_ontology_approver_live_token"
+OTHER_AGENT_TOKEN = "auto_ontology_other_agent_live_token"
+LIVE_TOKENS = {AGENT_TOKEN, APPROVER_TOKEN, OTHER_AGENT_TOKEN}
 
 OAUTH_USERS = {
     "oauth-ana": {"sub": "user-ana", "email": "ana@example.com"},
@@ -32,19 +37,65 @@ OAUTH_USERS = {
 }
 
 POLICY = """
-version: 1
+version: 2
 actions:
   campaign_budget_shift:
-    kind: budget_shift
+    description: Move budget from one campaign to another.
     allowed_roles: [marketing_agent]
-    required_fields: [source_campaign, target_campaign, shift_amount_usd, source_budget_usd, confidence_score, rationale]
-    auto_execute:
-      max_shift_usd: 5000
-      max_shift_pct_of_source_budget: 10
-      max_daily_total_usd: 8000
-      min_confidence: 0.95
+    approver_roles: [marketing_ops_approver]
     escalate_to: approvers
+    fields:
+      source_campaign: {type: string}
+      target_campaign: {type: string}
+      shift_amount_usd: {type: number, min_exclusive: 0}
+      source_budget_usd: {type: number, min_exclusive: 0}
+      confidence_score: {type: number, min: 0, max: 1}
+      rationale: {type: string}
+      touches_pii_segment: {type: boolean, optional: true}
+    deny_if:
+      - differ: [source_campaign, target_campaign]
+      - not_above: [shift_amount_usd, source_budget_usd]
+    auto_execute:
+      - field: shift_amount_usd
+        max: 5000
+        message: "Shift ${value:,.2f} exceeds the autonomous cap of ${limit:,.2f}."
+      - ratio_pct: [shift_amount_usd, source_budget_usd]
+        max: 10
+        message: "Shift is {value:.1f}% of the source budget; the autonomous limit is {limit:g}%."
+      - field: confidence_score
+        min: 0.95
+        message: "Confidence {value:.2f} is below the required {limit:.2f}."
+      - field: touches_pii_segment
+        equals: false
+        message: "The action targets an audience segment built on restricted PII."
+    daily_total:
+      field: shift_amount_usd
+      max: 8000
+      message: "Would bring today's autonomous total to ${value:,.2f}; the daily limit is ${limit:,.2f}."
+    example:
+      source_campaign: CMP-1005
+      target_campaign: CMP-1001
+      shift_amount_usd: 3000
+      source_budget_usd: 100000
+      confidence_score: 0.98
+      rationale: ROAS collapsed
+      evidence_sql: SELECT 1 FROM mktg_gold.fct_ad_spnd_dly
+    scenarios:
+      - {name: over the cap, change: {shift_amount_usd: 9000}, expect: ESCALATE, reason: autonomous cap}
+      - {name: large share, change: {source_budget_usd: 20000}, expect: ESCALATE, reason: of the source budget}
+      - {name: unsure, change: {confidence_score: 0.5}, expect: ESCALATE}
+      - {name: pii, change: {touches_pii_segment: true}, expect: ESCALATE}
+      - {name: third of the day, repeat: 3, expect: ESCALATE, reason: daily limit}
+      - {name: no evidence, remove: [evidence_sql], expect: ESCALATE}
+      - {name: to itself, change: {target_campaign: CMP-1005}, expect: DENY}
 """
+
+
+def write_policy(tmp_path: Path, text: str = POLICY, name: str = "policies") -> Path:
+    folder = tmp_path / name
+    folder.mkdir(exist_ok=True)
+    (folder / "marketing.yaml").write_text(text, encoding="utf-8")
+    return folder
 
 
 class Chunked(httpx.AsyncByteStream):
@@ -91,7 +142,7 @@ class FakeUpstream:
             return httpx.Response(200, json=user) if user else httpx.Response(401, json={"error": "invalid_token"})
         if path == "/api/semantic-compilation/status" and request.headers.get("x-aoa-request-id") is None:
             # Token liveness probe from the gateway itself.
-            return httpx.Response(200 if api_key == AGENT_TOKEN else 401, json={"calculated": True})
+            return httpx.Response(200 if api_key in LIVE_TOKENS else 401, json={"calculated": True})
         if path.startswith("/.well-known/oauth-protected-resource"):
             return httpx.Response(200, json={"resource": "http://localhost:8080/mcp", "authorization_servers": [API + "/"]})
 
@@ -112,13 +163,13 @@ class FakeUpstream:
 @pytest.fixture()
 def gateway(tmp_path: Path):
     def build(**overrides):
-        policy_dir = tmp_path / "policies"
-        policy_dir.mkdir(exist_ok=True)
-        (policy_dir / "marketing.yaml").write_text(POLICY, encoding="utf-8")
+        policy_dir = write_policy(tmp_path, overrides.pop("policy_text", POLICY))
         registry = tmp_path / "registry.json"
         registry.write_text(json.dumps({
             token_fingerprint(AGENT_TOKEN): {"identity": "marketing.agent@example.com", "role": "marketing_agent"},
             token_fingerprint(REVOKED_TOKEN): {"identity": "old.agent@example.com", "role": "marketing_agent"},
+            token_fingerprint(APPROVER_TOKEN): {"identity": "ops.approver@example.com", "role": "marketing_ops_approver"},
+            token_fingerprint(OTHER_AGENT_TOKEN): {"identity": "other.agent@example.com", "role": "marketing_agent"},
         }), encoding="utf-8")
         packs = tmp_path / "packs"
         packs.mkdir(exist_ok=True)
@@ -130,6 +181,7 @@ def gateway(tmp_path: Path):
             blocked_identities={"admin@example.com"}, budget_window_s=3600, max_tool_calls=5, max_questions=2,
             redact_pii=True, allowed_tools=set(), policy_dir=str(policy_dir),
             audit_log=str(tmp_path / "audit.jsonl"), agent_registry=str(registry),
+            decision_ledger=str(tmp_path / "decisions.jsonl"),
         )
         values.update(overrides)
         upstream = FakeUpstream()
@@ -151,6 +203,8 @@ def gateway(tmp_path: Path):
 
 ANA = {"authorization": "Bearer oauth-ana", "x-auto-ontology-user-id": "ana@example.com"}
 AGENT = {"x-api-key": AGENT_TOKEN, "x-auto-ontology-user-id": "marketing.agent@example.com"}
+APPROVER = {"x-api-key": APPROVER_TOKEN, "x-auto-ontology-user-id": "ops.approver@example.com"}
+OTHER_AGENT = {"x-api-key": OTHER_AGENT_TOKEN, "x-auto-ontology-user-id": "other.agent@example.com"}
 
 
 def tool_call(name: str = "search_terms", rid: int = 1) -> dict:
@@ -393,3 +447,204 @@ def test_guards_only_apply_to_the_tables_they_name(gateway):
     client, _, _ = gateway()
     spend_only = "SELECT cmpgn_id, SUM(spnd_amt_usd) FROM mktg_gold.fct_ad_spnd_dly GROUP BY 1"
     assert client.post("/policy/evaluate", json=shift(evidence_sql=spend_only), headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
+
+
+# -- declared actions: shape, shadow mode, scenarios ------------------------------------
+def test_a_new_action_needs_only_yaml(gateway):
+    """An action the engine has never heard of is governed by declaring it."""
+    policy = POLICY + """
+  queue_nudge:
+    allowed_roles: [marketing_agent]
+    approver_roles: [marketing_ops_approver]
+    fields:
+      queue: {type: string}
+      open_items: {type: number, min: 0}
+    auto_execute:
+      - {field: open_items, max: 5}
+    daily_count: {max: 2}
+    evidence: {required: false, certified: false}
+"""
+    client, _, _ = gateway(policy_text=policy)
+    nudge = lambda n: client.post(  # noqa: E731
+        "/policy/evaluate", json={"action": "queue_nudge", "params": {"queue": "IDP", "open_items": n}}, headers=AGENT
+    ).json()
+    assert nudge(3)["decision"] == "AUTO_EXECUTE"
+    big = nudge(11)
+    assert big["decision"] == "ESCALATE" and "open_items is 11; the autonomous limit is 5." in big["reasons"]
+    assert nudge(1)["decision"] == "AUTO_EXECUTE"
+    third = nudge(1)
+    assert third["decision"] == "ESCALATE" and "daily limit is 2" in third["reasons"][0]
+    assert nudge("many")["reasons"] == ["open_items must be a non-negative number."]
+
+
+def test_shadow_mode_sends_everything_to_a_human_and_records_what_would_have_run(gateway):
+    client, _, _ = gateway(policy_text=POLICY.replace("    escalate_to: approvers", "    escalate_to: approvers\n    mode: shadow"))
+    inside = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    assert inside["decision"] == "ESCALATE" and inside["would_have"] == "AUTO_EXECUTE" and inside["mode"] == "shadow"
+    assert "Shadow mode" in inside["reasons"][0]
+    outside = client.post("/policy/evaluate", json=shift(confidence_score=0.5), headers=AGENT).json()
+    assert outside["decision"] == "ESCALATE" and outside["would_have"] == "ESCALATE"
+    # Nothing in shadow mode may be carried out without a human.
+    assert client.post(f"/decisions/{inside['decision_id']}/outcome", json={"status": "executed"}, headers=AGENT).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "broken, complaint",
+    [
+        ("    approver_roles: [marketing_ops_approver]", "approver_roles"),
+        ("    approver_roles: [marketing_ops_approver]|    approver_roles: [marketing_agent]", "both propose and approve"),
+        ("      - field: shift_amount_usd\n        max: 5000|      - field: no_such_field\n        max: 5000", "undeclared field"),
+        ("      shift_amount_usd: {type: number, min_exclusive: 0}|      shift_amount_usd: {type: money}", "needs a type"),
+    ],
+)
+def test_a_malformed_policy_denies_instead_of_guessing(gateway, broken, complaint):
+    old, _, new = broken.partition("|")
+    assert old in POLICY
+    client, _, _ = gateway(policy_text=POLICY.replace(old, new))
+    decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    assert decision["decision"] == "DENY" and "malformed" in decision["reasons"][0] and complaint in decision["reasons"][0]
+
+
+def test_policy_scenarios_pass_and_cover_every_bound(tmp_path):
+    results = run_scenarios(str(write_policy(tmp_path)))
+    assert results and all(r["ok"] for r in results), [r for r in results if not r["ok"]]
+
+
+def test_a_bound_no_scenario_trips_fails_verification(tmp_path):
+    untested = POLICY.replace("      - {name: unsure, change: {confidence_score: 0.5}, expect: ESCALATE}\n", "")
+    failed = [r for r in run_scenarios(str(write_policy(tmp_path, untested))) if not r["ok"]]
+    assert [r["name"] for r in failed] == ["coverage: auto_execute[2] confidence_score min"]
+
+
+def test_a_scenario_with_the_wrong_expectation_fails_verification(tmp_path):
+    wrong = POLICY.replace("expect: ESCALATE, reason: autonomous cap", "expect: AUTO_EXECUTE")
+    failed = [r for r in run_scenarios(str(write_policy(tmp_path, wrong))) if not r["ok"]]
+    assert len(failed) == 1 and failed[0]["name"] == "over the cap" and "expected AUTO_EXECUTE" in failed[0]["detail"]
+
+
+# -- decision ledger: approvals and outcomes --------------------------------------------
+def propose(client, **overrides) -> dict:
+    return client.post("/policy/evaluate", json=shift(**overrides), headers=AGENT).json()
+
+
+def test_an_escalation_waits_for_an_approver_then_may_be_carried_out(gateway):
+    client, _, audit = gateway()
+    escalated = propose(client, shift_amount_usd=9000.0)
+    did = escalated["decision_id"]
+    assert client.get(f"/decisions/{did}", headers=AGENT).json()["status"] == "pending"
+    # Not yet approved: the agent may not report it as done.
+    assert client.post(f"/decisions/{did}/outcome", json={"status": "executed"}, headers=AGENT).status_code == 409
+
+    queue = client.get("/decisions?status=pending", headers=APPROVER).json()["decisions"]
+    assert [d["decision_id"] for d in queue] == [did] and queue[0]["params"]["shift_amount_usd"] == 9000.0
+    approved = client.post(f"/decisions/{did}/resolve", json={"verdict": "approve", "note": "ok for Q4"}, headers=APPROVER)
+    assert approved.status_code == 200 and approved.json()["status"] == "approved" and approved.json()["executable"] is True
+    assert approved.json()["resolution"]["by"] == "ops.approver@example.com"
+
+    done = client.post(f"/decisions/{did}/outcome", json={"status": "executed", "detail": "moved"}, headers=AGENT)
+    assert done.status_code == 200 and done.json()["status"] == "executed" and done.json()["executable"] is False
+    # Once only.
+    assert client.post(f"/decisions/{did}/outcome", json={"status": "executed"}, headers=AGENT).status_code == 409
+    assert client.post(f"/decisions/{did}/resolve", json={"verdict": "reject"}, headers=APPROVER).status_code == 409
+    assert audit.read_text().count(did) == 3
+
+
+def test_a_rejected_escalation_can_never_be_carried_out(gateway):
+    client, _, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    assert client.post(f"/decisions/{did}/resolve", json={"verdict": "reject", "note": "no"}, headers=APPROVER).json()["status"] == "rejected"
+    refused = client.post(f"/decisions/{did}/outcome", json={"status": "executed"}, headers=AGENT)
+    assert refused.status_code == 409 and refused.json()["error"] == "not_executable"
+
+
+def test_an_auto_executed_action_reports_its_outcome_without_approval(gateway):
+    client, _, _ = gateway()
+    did = propose(client)["decision_id"]
+    assert client.get(f"/decisions/{did}", headers=AGENT).json()["status"] == "authorised"
+    assert client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers=APPROVER).json()["error"] == "not_escalated"
+    assert client.post(f"/decisions/{did}/outcome", json={"status": "failed", "detail": "api down"}, headers=AGENT).json()["status"] == "failed"
+
+
+def test_agents_cannot_approve_and_nobody_approves_their_own_proposal(gateway):
+    client, _, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    for headers, error in ((AGENT, "not_an_approver"), (OTHER_AGENT, "not_an_approver"), (ANA, "not_an_approver")):
+        refused = client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers=headers)
+        assert refused.status_code == 403 and refused.json()["error"] == error
+    assert client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}).status_code == 401
+    assert client.post(f"/decisions/{did}/resolve", json={"verdict": "maybe"}, headers=APPROVER).status_code == 400
+    assert client.get(f"/decisions/{did}", headers=AGENT).json()["status"] == "pending"
+
+
+def test_one_identity_holding_both_roles_still_cannot_approve_its_own_proposal(gateway, tmp_path):
+    client, _, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    # The same person is later given the approver role: the proposal is still theirs.
+    (tmp_path / "registry.json").write_text(json.dumps({
+        token_fingerprint(APPROVER_TOKEN): {"identity": "marketing.agent@example.com", "role": "marketing_ops_approver"},
+    }), encoding="utf-8")
+    both = {"x-api-key": APPROVER_TOKEN, "x-auto-ontology-user-id": "marketing.agent@example.com"}
+    refused = client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers=both)
+    assert refused.status_code == 403 and refused.json()["error"] == "self_approval"
+
+
+def test_decisions_are_visible_only_to_their_proposer_and_approvers(gateway):
+    client, _, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    assert client.get("/decisions", headers=OTHER_AGENT).json()["decisions"] == []
+    assert client.get(f"/decisions/{did}", headers=OTHER_AGENT).status_code == 403
+    assert client.get(f"/decisions/{did}", headers=ANA).status_code == 403
+    assert client.post(f"/decisions/{did}/outcome", json={"status": "executed"}, headers=OTHER_AGENT).status_code == 403
+    assert client.get("/decisions/no-such-id", headers=AGENT).status_code == 404
+    assert client.get("/decisions").status_code == 401
+
+
+def test_the_ledger_survives_a_restart_and_masks_addresses(gateway, tmp_path):
+    client, _, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0, rationale="asked by jane.doe@northfield.example")["decision_id"]
+    client.post(f"/decisions/{did}/resolve", json={"verdict": "approve", "note": "cc sam@meridian.example"}, headers=APPROVER)
+    text = (tmp_path / "decisions.jsonl").read_text()
+    assert "northfield.example" not in text and "meridian.example" not in text and AGENT_TOKEN not in text
+    restarted, _, _ = gateway()
+    assert restarted.get(f"/decisions/{did}", headers=AGENT).json()["status"] == "approved"
+
+
+# -- earned autonomy: scorecard and replay ----------------------------------------------
+def test_scorecard_and_replay_show_what_a_wider_bound_would_have_done(gateway, tmp_path):
+    client, _, _ = gateway()
+    propose(client)                                                          # runs alone
+    approved = propose(client, shift_amount_usd=7000.0)["decision_id"]       # over the cap; a human approves
+    rejected = propose(client, shift_amount_usd=7500.0)["decision_id"]       # over the cap; a human rejects
+    unsure = propose(client, confidence_score=0.5)["decision_id"]            # stays escalated under any cap
+    propose(client, shift_amount_usd=-1.0)                                   # denied
+    client.post(f"/decisions/{approved}/resolve", json={"verdict": "approve"}, headers=APPROVER)
+    client.post(f"/decisions/{rejected}/resolve", json={"verdict": "reject"}, headers=APPROVER)
+    client.post(f"/decisions/{approved}/outcome", json={"status": "executed"}, headers=AGENT)
+
+    records = list(load(tmp_path / "decisions.jsonl").values())
+    card = scorecard(records)["campaign_budget_shift"]
+    assert (card["proposed"], card["auto_executed"], card["escalated"], card["denied"]) == (5, 1, 3, 1)
+    assert (card["approved"], card["rejected"], card["pending"], card["executed"]) == (1, 1, 1, 1)
+    assert card["approval_rate"] == 0.5
+
+    # Candidate: raise the per-action cap to $8,000 and the daily total to $50,000.
+    candidate = write_policy(tmp_path, POLICY.replace("max: 5000", "max: 8000").replace("max: 8000\n      message: \"Would", "max: 50000\n      message: \"Would"), "candidate")
+    result = replay(records, str(candidate))["campaign_budget_shift"]
+    widened = result["newly_autonomous"]
+    assert (result["replayed"], result["unchanged"], widened["count"]) == (5, 3, 2)
+    assert (widened["approved"], widened["rejected"], widened["rejected_ids"]) == (1, 1, [rejected])
+    assert unsure not in widened["rejected_ids"] and result["newly_escalated"] == 0
+
+    # Replaying the policy that produced the record changes nothing.
+    same = replay(records, str(tmp_path / "policies"))["campaign_budget_shift"]
+    assert same["unchanged"] == 5
+
+
+def test_replay_reports_a_tightened_bound(tmp_path):
+    engine = PolicyEngine(str(write_policy(tmp_path)))
+    decision = engine.evaluate("a@example.com", "marketing_agent", "campaign_budget_shift", shift()["params"])
+    record = {"decision_id": decision.decision_id, "ts": "2026-01-05T10:00:00Z", "proposed_by": "a@example.com",
+              "role": "marketing_agent", "action": decision.action, "params": shift()["params"],
+              "decision": decision.decision, "would_have": decision.would_have}
+    tighter = write_policy(tmp_path, POLICY.replace("max: 5000", "max: 1000"), "tighter")
+    assert replay([record], str(tighter))["campaign_budget_shift"]["newly_escalated"] == 1

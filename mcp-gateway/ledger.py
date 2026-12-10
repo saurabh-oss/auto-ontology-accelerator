@@ -1,0 +1,252 @@
+"""The decision ledger: what was proposed, what policy said, who ruled, what happened.
+
+Every proposal an agent submits is recorded with the policy decision it got.
+An escalation then waits for a named approver; an auto-executed or approved
+action waits for the agent to report what it did. That record is what an
+enterprise needs in order to trust an agent with more:
+
+    proposed -> (ESCALATE) -> resolved by a human -> outcome
+    proposed -> (AUTO_EXECUTE) -------------------> outcome
+    proposed -> (DENY)
+
+``scorecard`` summarises it per action. ``replay`` re-runs the recorded
+proposals against a *candidate* policy and reports which escalations would have
+run unattended and how the approvers actually ruled on them - the evidence for
+widening (or tightening) a bound before anyone edits a live threshold.
+
+Storage is an append-only JSON-lines file of events, folded into memory at
+start. One gateway process; a multi-replica deployment needs a shared store.
+"""
+
+from __future__ import annotations
+
+import calendar
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from policy import AUTO_EXECUTE, DENY, ESCALATE, Decision, PolicyEngine
+
+logger = logging.getLogger("aoa.gateway")
+
+PENDING, APPROVED, REJECTED = "pending", "approved", "rejected"
+AUTHORISED, DENIED, EXECUTED, FAILED = "authorised", "denied", "executed", "failed"
+TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+class LedgerError(Exception):
+    """A ledger operation that is not allowed in the record's current state."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+def _stamp(now: float | None = None) -> str:
+    return time.strftime(TS_FORMAT, time.gmtime(now))
+
+
+def epoch(ts: str) -> float:
+    return float(calendar.timegm(time.strptime(ts, TS_FORMAT)))
+
+
+def status_of(record: dict[str, Any]) -> str:
+    if record.get("outcome"):
+        return str(record["outcome"]["status"])
+    if record["decision"] == DENY:
+        return DENIED
+    if record["decision"] == AUTO_EXECUTE:
+        return AUTHORISED
+    resolution = record.get("resolution")
+    return str(resolution["verdict"]) if resolution else PENDING
+
+
+def view(record: dict[str, Any]) -> dict[str, Any]:
+    """A record as callers see it: with its status and whether it may be carried out now."""
+    status = status_of(record)
+    return {**record, "status": status, "executable": status in (AUTHORISED, APPROVED)}
+
+
+class DecisionLedger:
+    def __init__(self, path: str | None) -> None:
+        self._path = Path(path) if path else None
+        self._lock = threading.Lock()
+        self._records: dict[str, dict[str, Any]] = {}
+        if not self._path:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.error("ledger directory unavailable (%s); decisions are kept in memory only", exc)
+            self._path = None
+            return
+        self._records = load(self._path)
+
+    # -- writes -------------------------------------------------------------
+    def _append(self, event: dict[str, Any]) -> None:
+        apply(self._records, event)
+        if not self._path:
+            return
+        try:
+            with self._path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(event, separators=(",", ":"), default=str) + "\n")
+        except OSError as exc:
+            logger.error("ledger write failed: %s", exc)
+
+    def propose(self, decision: Decision, identity: str, role: str, params: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._append({
+                "event": "proposed", "ts": _stamp(), "decision_id": decision.decision_id,
+                "proposed_by": identity, "role": role, "action": decision.action, "params": params,
+                "decision": decision.decision, "would_have": decision.would_have, "mode": decision.mode,
+                "reasons": decision.reasons, "escalate_to": decision.escalate_to,
+                "policy_version": decision.policy_version,
+            })
+            return view(self._records[decision.decision_id])
+
+    def resolve(self, decision_id: str, by: str, verdict: str, note: str) -> dict[str, Any]:
+        with self._lock:
+            record = self._require(decision_id)
+            if record["decision"] != ESCALATE:
+                raise LedgerError(409, "not_escalated", "Only an escalated decision can be approved or rejected.")
+            if record.get("resolution"):
+                raise LedgerError(409, "already_resolved", f"Already {record['resolution']['verdict']} by {record['resolution']['by']}.")
+            self._append({"event": "resolved", "ts": _stamp(), "decision_id": decision_id,
+                          "by": by, "verdict": verdict, "note": note})
+            return view(record)
+
+    def outcome(self, decision_id: str, by: str, status: str, detail: str) -> dict[str, Any]:
+        with self._lock:
+            record = self._require(decision_id)
+            if record.get("outcome"):
+                raise LedgerError(409, "outcome_recorded", "An outcome has already been recorded for this decision.")
+            if status_of(record) not in (AUTHORISED, APPROVED):
+                raise LedgerError(
+                    409, "not_executable",
+                    f"This decision is {status_of(record)}; only an auto-executed or approved action may be carried out.",
+                )
+            self._append({"event": "outcome", "ts": _stamp(), "decision_id": decision_id,
+                          "by": by, "status": status, "detail": detail})
+            return view(record)
+
+    # -- reads --------------------------------------------------------------
+    def _require(self, decision_id: str) -> dict[str, Any]:
+        record = self._records.get(decision_id)
+        if record is None:
+            raise LedgerError(404, "unknown_decision", "No decision with that id.")
+        return record
+
+    def get(self, decision_id: str) -> dict[str, Any]:
+        with self._lock:
+            return view(self._require(decision_id))
+
+    def records(self, visible: Callable[[dict[str, Any]], bool], status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            found = [view(r) for r in self._records.values() if visible(r)]
+        return [r for r in found if status in (None, "", "all") or r["status"] == status]
+
+
+def apply(records: dict[str, dict[str, Any]], event: dict[str, Any]) -> None:
+    """Fold one event into the in-memory records."""
+    decision_id = str(event.get("decision_id") or "")
+    kind = event.get("event")
+    body = {k: v for k, v in event.items() if k not in ("event", "decision_id")}
+    if kind == "proposed":
+        records[decision_id] = {"decision_id": decision_id, **body}
+    elif decision_id in records and kind == "resolved":
+        records[decision_id]["resolution"] = body
+    elif decision_id in records and kind == "outcome":
+        records[decision_id]["outcome"] = body
+
+
+def load(path: Path) -> dict[str, dict[str, Any]]:
+    records: dict[str, dict[str, Any]] = {}
+    if not path.exists():
+        return records
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            apply(records, json.loads(line))
+        except ValueError:
+            logger.error("ledger %s line %d is not JSON; skipped", path, number)
+    return records
+
+
+# --------------------------------------------------------------------------- #
+# Reading the record: how much autonomy has been earned
+# --------------------------------------------------------------------------- #
+def scorecard(records: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per action: what was proposed, what ran alone, and how humans ruled on the rest."""
+    out: dict[str, dict[str, Any]] = {}
+    for record in records:
+        row = out.setdefault(record["action"], {
+            "proposed": 0, "auto_executed": 0, "escalated": 0, "denied": 0,
+            "approved": 0, "rejected": 0, "pending": 0, "executed": 0, "failed": 0,
+            "shadowed": 0, "shadow_approved": 0, "shadow_rejected": 0,
+        })
+        row["proposed"] += 1
+        verdict = (record.get("resolution") or {}).get("verdict")
+        if record["decision"] == AUTO_EXECUTE:
+            row["auto_executed"] += 1
+        elif record["decision"] == DENY:
+            row["denied"] += 1
+        else:
+            row["escalated"] += 1
+            row[verdict or PENDING] += 1
+            if record.get("would_have") == AUTO_EXECUTE:
+                # Shadow mode: policy would have let it run. Human rulings on
+                # these are the direct measure of whether the bounds are right.
+                row["shadowed"] += 1
+                if verdict:
+                    row[f"shadow_{verdict}"] += 1
+        outcome = (record.get("outcome") or {}).get("status")
+        if outcome in (EXECUTED, FAILED):
+            row[outcome] += 1
+    for row in out.values():
+        ruled = row["approved"] + row["rejected"]
+        row["approval_rate"] = round(row["approved"] / ruled, 3) if ruled else None
+        shadow_ruled = row["shadow_approved"] + row["shadow_rejected"]
+        row["shadow_agreement"] = round(row["shadow_approved"] / shadow_ruled, 3) if shadow_ruled else None
+    return out
+
+
+def replay(records: Iterable[dict[str, Any]], policy_dir: str, packs_dir: str | None = None) -> dict[str, dict[str, Any]]:
+    """Re-decide every recorded proposal under the policy files in ``policy_dir``.
+
+    Proposals are replayed in their original order and at their original time, so
+    daily totals accumulate as they would have. Compares the verdict before
+    shadow mode on both sides, so the answer is about the bounds, not the mode.
+    """
+    engine = PolicyEngine(policy_dir, packs_dir)
+    out: dict[str, dict[str, Any]] = {}
+    for record in sorted(records, key=lambda r: r["ts"]):
+        was = record.get("would_have") or record["decision"]
+        now = engine.evaluate(
+            record["proposed_by"], record["role"], record["action"], record.get("params") or {}, epoch(record["ts"])
+        ).would_have
+        row = out.setdefault(record["action"], {
+            "replayed": 0, "unchanged": 0,
+            "newly_autonomous": {"count": 0, "approved": 0, "rejected": 0, "pending": 0, "rejected_ids": []},
+            "newly_escalated": 0, "other_changes": 0,
+        })
+        row["replayed"] += 1
+        if now == was:
+            row["unchanged"] += 1
+        elif was == ESCALATE and now == AUTO_EXECUTE:
+            verdict = (record.get("resolution") or {}).get("verdict") or PENDING
+            widened = row["newly_autonomous"]
+            widened["count"] += 1
+            widened[verdict] += 1
+            if verdict == REJECTED:
+                widened["rejected_ids"].append(record["decision_id"])
+        elif was == AUTO_EXECUTE and now == ESCALATE:
+            row["newly_escalated"] += 1
+        else:
+            row["other_changes"] += 1
+    return out

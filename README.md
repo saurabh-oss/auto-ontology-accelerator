@@ -1,39 +1,57 @@
 # Auto Ontology Accelerator
 
-A governed starting point for building AI agents on top of [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology).
+**The decision layer for enterprise agents**, built on [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology).
 
-Auto Ontology builds a semantic layer over your databases and answers questions through it. This repository wraps it, unmodified, with the things a team has to add before letting agents near enterprise data: a realistic dataset to practise on, KPI definitions that are tested rather than trusted, a gateway that controls who may ask what and how much, and a policy check between an agent's recommendation and an action.
+Giving an agent access to data is the easy part. The hard part is letting it *act*: move budget, raise a ticket, change something in another system. That needs three things an agent framework does not give you:
 
-**[Project website](https://saurabh-oss.github.io/auto-ontology-accelerator/)** — interactive walkthrough of the traps, the gateway's checks and the policy tiers.
+- **The number behind the action must be the certified one.** Every proposal carries the SQL it rests on, and that SQL is checked against the rules of the tested KPI definitions.
+- **What the agent may do alone is written by the business owner, as tested code.** Limits live in a YAML file with examples of what must be allowed, escalated and refused. Not in a prompt, and not in the agent.
+- **Autonomy is earned from a record.** A new action starts in shadow mode. Every proposal, human ruling and outcome goes into a ledger, and a limit can be replayed against that history before anyone widens it.
 
-[![The project website: "Let agents ask your data. Not guess at it." with a live view of a request passing the gateway's five checks](docs/images/site-hero.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/)
+Each agentic workflow is described by one small **contract** that ties these together and is rehearsed in CI on a practice warehouse, with no model involved. Two worked workflows are included, one in marketing and one in HR. The gateway contains no code specific to either: each is a KPI pack, a policy file, a contract and a short agent module.
 
-## New here? The idea in one minute
+Auto Ontology itself is wrapped unmodified. It builds the semantic layer over your databases and answers questions through it. This repository adds a guardrail gateway in front of it, the tested KPI packs, and the decision layer described above.
+
+**[Project website](https://saurabh-oss.github.io/auto-ontology-accelerator/)** — interactive walkthrough of the traps, the gateway's checks, the policy tiers and a workflow contract.
+
+[![The project website, with a live view of a request passing the gateway's five checks](docs/images/site-hero.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/)
+
+## Where to start
+
+| You want to | Read |
+| --- | --- |
+| Understand ontologies, Auto Ontology and this project from scratch | [`docs/CONCEPTS.md`](docs/CONCEPTS.md) |
+| Build a governed agentic workflow of your own | [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md) |
+| Plan this on Databricks with Unity Catalog, Snowflake, BigQuery or others | [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) |
+| See how the parts fit and what is trusted | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| Know what is not done | [`docs/GAPS.md`](docs/GAPS.md) |
+
+> **Status: proof of concept.** It runs on one machine with Docker. It is not production software. The actions it takes are simulated. See [what has been verified](#what-has-been-verified) and [`docs/GAPS.md`](docs/GAPS.md).
+>
+> Independent community project; not affiliated with or endorsed by NVIDIA.
+
+## The idea in one minute
 
 - **An ontology** is the agreed map between business words and data: what "revenue" or "customer" means, where it lives, and how it is calculated. Without one, the same question has several honest answers. In this project's sample data, "how many customers do we have?" is 2,500, 1,604, 1,282 or 856, depending on the definition.
 - **NVIDIA Auto Ontology** drafts that map automatically from your databases, lets experts certify it, and serves it to AI agents so they answer from agreed definitions instead of guessing.
-- **This project** adds what the map does not: tested KPI definitions, a gateway that checks who is asking and how much, and a policy gate between an agent's answer and an action. Auto Ontology gives an agent a map; this adds the rules of the road.
-
-[`docs/CONCEPTS.md`](docs/CONCEPTS.md) explains all three from scratch, with real-life examples.
-
-**Thinking of using it on your own platform?** [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) is a phased plan for Databricks with Unity Catalog, Snowflake, BigQuery and others. It covers how this works alongside the platform's own semantic layer (it does not replace it), and it marks what has been tested, what upstream supports, and what you would still have to build.
-
-> **Status: proof of concept.** It runs on one machine with Docker. It is not production software. See [what has been verified](#what-has-been-verified) and [`docs/GAPS.md`](docs/GAPS.md).
->
-> Independent community project; not affiliated with or endorsed by NVIDIA.
+- **This project** adds what the map does not: tested KPI definitions, a gateway that checks who is asking and how much, and a decision layer between an agent's answer and an action. Auto Ontology gives an agent a map; this adds the rules of the road, and a driving record.
 
 ## What it adds
 
 | | Upstream Auto Ontology gives you | This repository adds |
 | --- | --- | --- |
-| **Data to learn on** | A sample sales database | A generated marketing and employee-experience warehouse (about 24,000 rows) with the traps real warehouses have: join fan-out, double-counted revenue, forecast mixed with actuals, PII, derived statuses |
+| **Actions** | Read-only by design | A policy engine that decides auto-execute, escalate or deny for an agent's proposed action. Actions are declared in YAML with their limits; adding one needs no gateway code |
+| **Evidence** | SQL returned with each answer | A check that the SQL behind an action applies the certified rules. An action built on drifted SQL is escalated, with the missing rule named |
+| **Tested policy** | Not applicable | Every action ships examples with the decision each must get. A verifier fails if any limit is never exercised |
+| **Approvals** | Not applicable | A decision ledger: escalations wait for a named approver role, nobody approves their own proposal, and the agent carries out only what was approved |
+| **Earning autonomy** | Not applicable | Shadow mode for new actions, a scorecard of how approvers ruled, and replay of a candidate policy against recorded proposals |
+| **Workflow contracts** | Not applicable | One file per workflow naming its KPIs, actions, agent and approvers, rehearsed on the practice warehouse in CI |
 | **KPI definitions** | SQL attributes you certify in the UI | Version-controlled KPI packs: each metric is complete SQL with a golden value, plus the wrong-but-plausible queries it must not be confused with. A verifier fails on drift, with no model involved |
 | **Identity** | Sign-in and two roles (admin, viewer) | A gateway that only passes requests whose declared identity matches a verified one, and never lets an admin account be used for agent traffic |
 | **Cost control** | None per caller | Per-identity budgets on tool calls and on questions |
 | **Model quota** | Parallel model calls that exhaust a free-tier key within seconds | A pacing proxy that keeps all model traffic under the provider's per-minute quota and absorbs `429` refusals by waiting |
 | **Exposure** | Backend ports published without authentication; fixed host ports | Backend ports closed, everything on loopback, free ports picked automatically, read-only source access |
-| **Actions** | Read-only by design | A deterministic policy engine that decides auto-execute, escalate or deny for an agent's proposed action |
-| **Evidence** | SQL returned with each answer | An audit line for every gateway decision, and a check that the SQL behind an action applies the certified rules (an action built on drifted SQL is escalated) |
+| **Data to learn on** | A sample sales database | A generated marketing and employee-experience warehouse (about 24,000 rows) with the traps real warehouses have: join fan-out, double-counted revenue, forecast mixed with actuals, PII, derived statuses |
 | **Setup** | Manual `.env`, separate sample-data repo | Three commands on Windows |
 
 ## How it fits together
@@ -41,16 +59,32 @@ Auto Ontology builds a semantic layer over your databases and answers questions 
 ```mermaid
 flowchart LR
   person["Person in an MCP client"] -- "MCP + sign-in" --> gw
-  agent["Unattended agent"] -- "REST + API token" --> gw
-  gw["Guardrail gateway<br/>identity · budget · redaction · policy · audit"]
+  agent["Workflow agent"] -- "questions, proposals, outcomes" --> gw
+  approver["Human approver"] -- "rulings" --> gw
+  gw["Guardrail gateway<br/>identity · budget · redaction · policy · ledger · audit"]
   gw --> ao["NVIDIA Auto Ontology<br/>(unmodified, pinned)"]
   ao -- "SELECT only" --> dw[("Synthetic warehouse<br/>mktg_gold · hr_gold")]
   ao --> models["Model endpoints"]
   packs[("KPI packs")] -. "certified SQL" .-> ao
-  policies[("Policy files")] -. "thresholds" .-> gw
+  packs -. "guard rules" .-> gw
+  policies[("Policy files")] -. "limits" .-> gw
+  contracts[("Workflow contracts")] -. "who, what, rehearsal" .-> agent
 ```
 
 Full detail, including the trust model and request flows: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## A workflow in four files
+
+A workflow is one decision an agent is trusted with. The onboarding workflow, added second, consists of:
+
+| File | What it holds |
+| --- | --- |
+| [`semantic-packs/employee_experience.yaml`](semantic-packs/employee_experience.yaml) | The KPI "Onboarding Backlog by System" as complete SQL, its golden rows, a tempting wrong query, and the guard rule that "overdue" means pending and past its due date |
+| [`policies/people_actions.yaml`](policies/people_actions.yaml) | The action `onboarding_queue_escalation`: its fields, the limits inside which it runs alone, who may approve, `mode: shadow`, and eight scenarios |
+| [`agents/onboarding_unblocker_agent.py`](agents/onboarding_unblocker_agent.py) | About 70 lines: the question to ask, the columns the answer must have, and how findings become proposals |
+| [`workflows/onboarding_unblocker.yaml`](workflows/onboarding_unblocker.yaml) | The contract: the agent's identity and role, the approver, the KPIs and actions it uses, and what must happen in rehearsal |
+
+[`docs/WORKFLOWS.md`](docs/WORKFLOWS.md) explains the method and lists the steps to add your own.
 
 ## A look at the website
 
@@ -64,10 +98,12 @@ The [project website](https://saurabh-oss.github.io/auto-ontology-accelerator/) 
 | **The problem.** A plausible query, the wrong number | **What this project adds**, level by level |
 | [![Architecture diagram: people and agents reach Auto Ontology only through the guardrail gateway](docs/images/site-architecture.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#architecture) | [![The gateway refusing a request whose declared identity does not match its credential](docs/images/site-gateway.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#gateway) |
 | **Architecture.** One door in, read-only all the way down | **The gateway.** A spoofed identity is refused |
+| [![A workflow contract shown part by part: the certified KPI and its guard rule, with who checks it and who owns it](docs/images/site-workflows.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#workflows) | [![Four recorded proposals in shadow mode: one escalated on a real limit, three that policy would have allowed but a person still decides](docs/images/site-autonomy.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#workflows) |
+| **Workflow contracts.** Meaning, authority, identity, rehearsal | **Earning autonomy.** Shadow mode, then replay a candidate policy |
 
 [![The policy simulator: a proposed budget shift of $4,357 is within every autonomous bound and is auto-executed](docs/images/site-policy.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#policy)
 
-**Policy in the loop.** The agent proposes; thresholds in a file decide.
+**Policy as tested code.** The agent proposes; limits in a file decide, and scenarios prove the limits.
 
 The pictures are generated from `site/` by `.\scripts\site_screenshots.ps1`.
 
@@ -118,15 +154,40 @@ Every certified metric is run against the warehouse and compared with its golden
   ok    trap: sums both attribution models and forecast pipeline  ->  {attributed_revenue_usd: 57567359.2}  (certified: {attributed_revenue_usd: 20238252.1})
 ```
 
-### 2. Watch the policy tiers (no model key needed)
+### 2. Prove the policies and the workflows (no model key needed)
+
+```powershell
+.\scripts\verify_policies.ps1
+.\scripts\verify_workflows.ps1
+```
+
+The first runs every action's example and scenarios through the gateway's own policy engine, and fails if a limit is never tripped by one:
+
+```text
+campaign_budget_shift  (mode: enforce)
+  ok    example: Move budget from one campaign to another.
+          AUTO_EXECUTE: Within every autonomous bound.
+  ok    a shift above the per-action cap goes to a human
+          ESCALATE: Shift $29,117.01 exceeds the autonomous cap of $5,000.00.
+  ok    evidence that counts forecast pipeline as revenue goes to a human
+          ESCALATE: Evidence SQL reads mktg_gold.fct_crm_conv without the certified filter(s) deal_stg_cd = 'CLOSED_WON' ...
+  ok    moving more than the source campaign has is refused
+          DENY: shift_amount_usd exceeds the source campaign's budget.
+```
+
+The second checks that each workflow contract agrees with its pack, its policy and its identities, then rehearses the workflow on the warehouse: the agent's logic on certified SQL, decided by the same policy engine.
+
+### 3. Run a workflow: propose, decide, approve, carry out (no model key needed)
 
 ```powershell
 .\scripts\run_agent.ps1 -Evidence certified-sql
 ```
 
-The agent finds the two incidents seeded in the data and proposes a budget move for each. The gateway, not the agent, decides:
+The marketing agent finds the two incidents seeded in the data and proposes a budget move for each. The gateway, not the agent, decides:
 
 ```text
+=== Campaign budget guard ===
+
 [Tier 1] diagnosing
   finding: CMP-1005 ROAS collapsed  4.05 -> 0.12
   finding: CMP-1016 is over its budget cap (117.4% used)
@@ -143,14 +204,51 @@ The agent finds the two incidents seeded in the data and proposes a budget move 
       - Shift $29,117.01 exceeds the autonomous cap of $5,000.00.
       - Shift is 24.3% of the source budget; the autonomous limit is 10%.
       - Would bring today's autonomous total to $33,474.09; the daily limit is $15,000.00.
-    -> [Tier 3] queued for marketing-ops-approvers (var/agent/pending_approvals.jsonl)
+    -> [Tier 3] waiting for marketing-ops-approvers in the decision ledger
 ```
 
-In this mode the agent reads its evidence by running the certified pack SQL with the warehouse's read-only role, so it works before the ontology exists. Identity, policy and audit still go through the gateway.
+In this mode the agent reads its evidence by running the certified pack SQL with the warehouse's read-only role, so it works before the ontology exists. Identity, policy, the ledger and audit still go through the gateway.
 
-Change a threshold in [`policies/marketing_actions.yaml`](policies/marketing_actions.yaml) and run it again; the gateway reloads the file and the decision changes.
+The escalation now waits for a human. As the approver:
 
-### 3. Ask questions (needs the model key and a compiled ontology)
+```powershell
+.\scripts\approve.ps1 list                                             # what is waiting, with the reasons
+.\scripts\approve.ps1 approve 3f2a9c1e --note "Agreed with finance"    # use the id that list printed
+.\scripts\run_agent.ps1 -Resume                                         # the agent carries out what was approved
+```
+
+`approve.ps1` signs in to the gateway as the approver named in the workflow contract, a separate non-admin account. The gateway refuses a ruling from anyone without the approver role, and from the agent that made the proposal.
+
+Change a limit in [`policies/marketing_actions.yaml`](policies/marketing_actions.yaml) and run the agent again; the gateway reloads the file and the decision changes.
+
+Run the agent again without changing anything and it proposes the same shift again, and the gateway allows it again until the daily total is reached. Recognising a repeated proposal is an open item ([GAPS](docs/GAPS.md), R9d).
+
+### 4. Run a second workflow in shadow mode, and read the record
+
+```powershell
+.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql
+.\scripts\autonomy.ps1
+```
+
+The onboarding agent proposes one ticket for each system that holds overdue new-hire tasks. Its action is new, so it is in shadow mode: policy decides, a human rules anyway, and the ledger keeps both.
+
+```text
+onboarding_queue_escalation
+  proposed 4:  ran unattended 0   sent to a human 4   denied 0
+  human rulings:  approved 0   rejected 0   still pending 4   (approval rate n/a)
+  carried out:    executed 0   failed 0
+  shadow mode:    policy would have let 3 run unattended; approvers approved 0 and rejected 0 of those ruled on (agreement n/a)
+```
+
+To see what a changed policy would have done with the same proposals, copy `policies\` to another folder, edit the copy, and replay:
+
+```powershell
+.\scripts\autonomy.ps1 replay var\candidate
+```
+
+The live policy is not touched. [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md#earning-autonomy) walks through a real replay.
+
+### 5. Ask questions (needs the model key and a compiled ontology)
 
 In the web UI's **Chat**, try:
 
@@ -162,7 +260,7 @@ Each answer shows its SQL. Compare it with the certified SQL in [`semantic-packs
 
 Then run the agent against the ontology instead of the pack: `.\scripts\run_agent.ps1`
 
-### 4. Probe the guardrails
+### 6. Probe the guardrails
 
 ```powershell
 $gw = "http://localhost:8080"   # your gateway URL
@@ -171,7 +269,7 @@ $gw = "http://localhost:8080"   # your gateway URL
 curl.exe -s -i -X POST "$gw/mcp" -H "content-type: application/json" -d "{}" | Select-Object -First 8
 
 # The agent's own token, but claiming to be someone else: refused as an identity mismatch
-$token = (Get-Content var\secrets\agent.json | ConvertFrom-Json).token
+$token = (Get-Content var\secrets\marketing.agent.json | ConvertFrom-Json).token
 curl.exe -s "$gw/usage" -H "x-api-key: $token" -H "x-auto-ontology-user-id: cfo@example.com"
 
 # Honest declaration: allowed, and shows the remaining budget
@@ -181,7 +279,7 @@ curl.exe -s "$gw/usage" -H "x-api-key: $token" -H "x-auto-ontology-user-id: mark
 Get-Content var\audit\audit.jsonl -Tail 5
 ```
 
-### 5. Connect an MCP client
+### 7. Connect an MCP client
 
 Point the client at the **gateway**, not at upstream's MCP port (which is not published), and declare who you are. You are then sent to Auto Ontology's login page; sign in as a non-admin user (create one under **Settings → Users**), because the gateway refuses the admin account.
 
@@ -223,7 +321,7 @@ A fictional B2B software company, "Meridian Software". Everything is generated a
 | `hr_gold.fct_lms_enrl` | 3,195 | employee × course |
 | `hr_gold.fct_pto_bal` | 1,180 | employee × leave type |
 
-Two incidents are planted for the diagnostic agent: campaign `CMP-1005` nearly doubles its daily spend over the last 14 days while its return on ad spend falls from 4.05 to 0.12, and `CMP-1016` is 17% over its budget cap.
+Incidents are planted for the two sample workflows. For marketing: campaign `CMP-1005` nearly doubles its daily spend over the last 14 days while its return on ad spend falls from 4.05 to 0.12, and `CMP-1016` is 17% over its budget cap. For onboarding: 22 new-hire tasks are overdue across four systems, 11 of them in the identity system.
 
 Column names are deliberately cryptic and undocumented. Auto Ontology reaches the warehouse with a `SELECT`-only role.
 
@@ -236,13 +334,19 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Setup on a machine where ports 3000, 5432 and 8080 are taken | Verified | `setup.ps1` moved all three and generated every secret |
 | Whole stack builds and starts from nothing | Verified | `stack.ps1 destroy`, then `up`: every service healthy, both migrations pass |
 | Warehouse generation is deterministic; source role is read-only | Verified | identical results on Postgres 16 and 17 and after regeneration; a `DELETE` as the reader role is refused |
-| Certified KPIs match their golden values; traps give different answers | Verified | `verify_packs.ps1`: 12 metrics and 5 traps |
-| Gateway guardrails and evidence guards | Verified | 37 tests against a fake upstream, plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence |
+| Certified KPIs match their golden values; traps give different answers | Verified | `verify_packs.ps1`: 13 metrics and 6 traps |
+| Gateway guardrails, evidence guards, policy engine and decision ledger | Verified | 55 tests against a fake upstream, plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence |
+| Action policies behave as their scenarios say | Verified | `verify_policies.ps1`: 3 actions, 3 examples and 23 scenarios; every limit tripped by at least one |
+| Workflow contracts are consistent and rehearse as stated | Verified | `verify_workflows.ps1`: 2 contracts, 6 rehearsal steps, on certified SQL with the gateway's own policy engine |
+| A second workflow from files alone | Verified | the onboarding workflow is a KPI, a policy file, an agent module and a contract; no gateway code names either workflow or its actions |
+| Propose, decide and record through the live gateway | Verified | marketing: one `AUTO_EXECUTE` ($4,357.08, carried out, outcome recorded) and one `ESCALATE` ($29,117.01). Onboarding, in shadow mode: four `ESCALATE`, three of which policy would have allowed |
+| Approve, then carry out | Tested, not yet run live | the gateway's approval rules are covered by the test suite (approver role, no self-approval, one ruling, proposer-only outcome). `approve.ps1 list` and `run_agent.ps1 -Resume` ran live; a live approval has not been made |
+| Scorecard and policy replay on the recorded ledger | Verified | `autonomy.ps1` on six live proposals; a candidate policy with a wider limit released one escalation and pushed another to a human through the daily count |
 | Model gate on a free key | Verified | 7 tests; live: about 200 model calls during ingest and compilation, every rate-limit refusal absorbed, none returned to upstream |
 | Catalog ingest, embeddings, PII classification | Verified | 8 tables, 64 columns, 72 embeddings; 63 of 64 columns classified, all five truly personal columns tagged (see [GAPS](docs/GAPS.md) for false positives) |
 | Semantic compilation | Verified | about 13 minutes on the free tier: 8 terms, 7 inferred joins, 57 column descriptions |
-| KPI packs registered in the ontology | Verified | 12 of 12 attached to the term for their table, all passing upstream's SQL validation; conventions published as a custom prompt |
-| Question answering through the gateway | Verified | agent in `ontology` mode, as its non-admin identity: both planted incidents found, numbers identical to the certified SQL, one `AUTO_EXECUTE` and one `ESCALATE` |
+| KPI packs registered in the ontology | Verified | 13 of 13 attached to the term for their table, all passing upstream's SQL validation; conventions published as a custom prompt |
+| Question answering through the gateway | Verified | both workflow agents in `ontology` mode, each as its own non-admin identity. Marketing: both planted incidents found, findings identical to the certified SQL, one `AUTO_EXECUTE` and one `ESCALATE`. Onboarding: the four backlog rows identical to the certified SQL, and the generated SQL passed the evidence guards |
 | MCP through the gateway with OAuth sign-in | Verified with a scripted client | [`tools/mcp_smoke.py`](tools/mcp_smoke.py): discovery, registration, PKCE, `tools/list`, `check_readiness` reports ready. Desktop clients not yet tried |
 
 Answers are produced by a model and are not deterministic. Before the conventions prompt existed, one run dropped the closed-won filter and overstated ROAS; another measured a different time window. The evidence guards exist because of the first; the second is an open item in [`docs/GAPS.md`](docs/GAPS.md).
@@ -254,15 +358,16 @@ auto-ontology-accelerator/
 ├── docker-compose.accelerator.yml   overlay applied on top of upstream's compose file
 ├── upstream.lock                    upstream commit this was built and tested against
 ├── .env.example                     every setting, documented
-├── scripts/                         setup, stack, bootstrap, verify_packs, run_agent, site_screenshots (PowerShell)
+├── scripts/                         setup, stack, bootstrap, verify_*, run_agent, approve, autonomy, site_screenshots (PowerShell)
 ├── synthetic-data/                  warehouse generator (SQL) and the seed job
 ├── semantic-packs/                  certified KPI definitions with goldens and traps
-├── policies/                        thresholds for autonomous actions
-├── mcp-gateway/                     guardrail gateway (FastAPI) and its tests
+├── policies/                        declared actions: limits, mode, approver roles, scenarios
+├── workflows/                       one contract per agentic workflow
+├── mcp-gateway/                     guardrail gateway, policy engine and decision ledger (FastAPI), and tests
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
-├── agents/                          tiered-autonomy marketing diagnostic agent
-├── tools/                           pack verifier, bootstrap, tools image
-├── docs/                            CONCEPTS.md, ARCHITECTURE.md, ENTERPRISE_ADOPTION.md, GAPS.md, images/
+├── agents/                          shared agent loop and the two sample workflow agents
+├── tools/                           pack, policy and workflow verifiers, approvals, autonomy report, bootstrap
+├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, ENTERPRISE_ADOPTION.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
 ```
@@ -275,6 +380,10 @@ auto-ontology-accelerator/
 | Status and logs | `.\scripts\stack.ps1 ps` · `.\scripts\stack.ps1 logs aoa-gateway` |
 | Show URLs | `.\scripts\stack.ps1 urls` |
 | Model-call statistics (requests, 429s absorbed, time spent waiting) | `.\scripts\stack.ps1 models` |
+| Verify packs, policies, workflow contracts | `.\scripts\verify_packs.ps1` · `.\scripts\verify_policies.ps1` · `.\scripts\verify_workflows.ps1` |
+| Run a workflow's agent; carry out approved actions | `.\scripts\run_agent.ps1 -Workflow <name>` · add `-Resume` |
+| Rule on escalations as an approver | `.\scripts\approve.ps1 list` · `approve <id>` · `reject <id>` |
+| Autonomy scorecard; replay a candidate policy | `.\scripts\autonomy.ps1` · `.\scripts\autonomy.ps1 replay <folder>` |
 | Regenerate the warehouse | `.\scripts\stack.ps1 reseed` |
 | pgAdmin as well | `.\scripts\stack.ps1 up -Tools` |
 | Delete everything, including data | `.\scripts\stack.ps1 destroy` |

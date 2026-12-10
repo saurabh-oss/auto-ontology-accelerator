@@ -1,38 +1,164 @@
-# Policy-in-the-loop bounds for autonomous marketing actions.
+# What a marketing agent may do, and how much of it without a human.
 #
 # Evaluated by mcp-gateway/policy.py - deterministic code, not a model. An agent
 # submits a proposal to POST /policy/evaluate and receives AUTO_EXECUTE,
 # ESCALATE (a human must approve) or DENY. Change a number here and the gateway
-# picks it up on the next request; every decision records this file's hash.
+# picks it up on the next request; every decision records these files' hash.
+#
+# How an action is declared
+#   fields          the shape of a proposal; anything else is DENIED
+#   deny_if         combinations that are never valid
+#   auto_execute    the bounds inside which the agent may act alone; a proposal
+#                   outside any of them is ESCALATED with that bound's message
+#   daily_total     cap on what one agent may do unattended in a UTC day
+#   evidence        the SQL behind the proposal must be attached, and must apply
+#                   the certified filters in semantic-packs/*.yaml (`guards:`)
+#   mode            enforce, or shadow: decide as usual but send everything to a
+#                   human and record what would have run. Start new actions in
+#                   shadow and move to enforce once the record justifies it
+#   approver_roles  who may approve an escalation (never a role that proposes)
+#   example         a proposal that must be auto-executed
+#   scenarios       changes to the example and the decision each must get.
+#                   scripts/verify_policies.ps1 runs them and fails if any bound
+#                   is never tripped by a scenario
 #
 # These values are illustrative defaults for the demo, not recommendations.
-version: 1
+version: 2
 
 actions:
   campaign_budget_shift:
-    kind: budget_shift
     description: Move budget from one campaign to another.
     allowed_roles: [marketing_agent]
-    required_fields:
-      [source_campaign, target_campaign, shift_amount_usd, source_budget_usd, confidence_score, rationale]
-    auto_execute:
-      max_shift_usd: 5000                    # per action
-      max_shift_pct_of_source_budget: 10     # of the source campaign's budget cap
-      max_daily_total_usd: 15000             # per agent identity, per UTC day
-      min_confidence: 0.95
-      require_evidence_sql: true             # the SQL behind the diagnosis must be attached
-      require_certified_evidence: true       # ...and must apply the packs' guards (semantic-packs/*.yaml)
-      escalate_if_pii_segment: true
+    approver_roles: [marketing_ops_approver]
     escalate_to: marketing-ops-approvers
+    mode: enforce
+    fields:
+      source_campaign: {type: string}
+      target_campaign: {type: string}
+      shift_amount_usd: {type: number, min_exclusive: 0}
+      source_budget_usd: {type: number, min_exclusive: 0}
+      confidence_score: {type: number, min: 0, max: 1}
+      rationale: {type: string}
+      touches_pii_segment: {type: boolean, optional: true}
+    deny_if:
+      - differ: [source_campaign, target_campaign]
+        message: "source_campaign and target_campaign must differ."
+      - not_above: [shift_amount_usd, source_budget_usd]
+        message: "shift_amount_usd exceeds the source campaign's budget."
+    auto_execute:
+      - field: shift_amount_usd              # per action
+        max: 5000
+        message: "Shift ${value:,.2f} exceeds the autonomous cap of ${limit:,.2f}."
+      - ratio_pct: [shift_amount_usd, source_budget_usd]   # of the source campaign's budget cap
+        max: 10
+        message: "Shift is {value:.1f}% of the source budget; the autonomous limit is {limit:g}%."
+      - field: confidence_score
+        min: 0.95
+        message: "Confidence {value:.2f} is below the required {limit:.2f}."
+      - field: touches_pii_segment
+        equals: false
+        message: "The action targets an audience segment built on restricted PII."
+    daily_total:                              # per agent identity, per UTC day
+      field: shift_amount_usd
+      max: 15000
+      message: "Would bring today's autonomous total to ${value:,.2f}; the daily limit is ${limit:,.2f}."
+    evidence: {required: true, certified: true}
+
+    example:
+      source_campaign: CMP-1005
+      target_campaign: CMP-1039
+      shift_amount_usd: 4357.08
+      source_budget_usd: 180000
+      confidence_score: 0.98
+      rationale: ROAS collapsed while daily spend rose.
+      evidence_sql: >-
+        SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
+        WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY cmpgn_id
+    scenarios:
+      - name: a shift above the per-action cap goes to a human
+        change: {shift_amount_usd: 29117.01, source_budget_usd: 1000000}
+        expect: ESCALATE
+        reason: exceeds the autonomous cap
+      - name: a small shift that is a large share of a small budget goes to a human
+        change: {source_budget_usd: 20000}
+        expect: ESCALATE
+        reason: of the source budget
+      - name: a diagnosis the agent is not sure of goes to a human
+        change: {confidence_score: 0.90}
+        expect: ESCALATE
+        reason: below the required
+      - name: an audience built on restricted PII goes to a human
+        change: {touches_pii_segment: true}
+        expect: ESCALATE
+        reason: restricted PII
+      - name: the fourth shift of the day crosses the daily total
+        repeat: 4
+        expect: ESCALATE
+        reason: daily limit
+      - name: a proposal with no evidence goes to a human
+        remove: [evidence_sql]
+        expect: ESCALATE
+        reason: cannot be audited
+      - name: evidence that counts forecast pipeline as revenue goes to a human
+        change:
+          evidence_sql: >-
+            SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
+            WHERE attr_mdl_cd = 'LAST_TOUCH' GROUP BY cmpgn_id
+        expect: ESCALATE
+        reason: CLOSED_WON
+      - name: moving a campaign's budget to itself is refused
+        change: {target_campaign: CMP-1005}
+        expect: DENY
+      - name: moving more than the source campaign has is refused
+        change: {shift_amount_usd: 200000}
+        expect: DENY
+      - name: a negative amount is refused
+        change: {shift_amount_usd: -5}
+        expect: DENY
+      - name: a person, or an agent with another role, may not propose it
+        role: interactive
+        expect: DENY
 
   campaign_pause:
-    kind: campaign_pause
     description: Pause an underperforming campaign.
     allowed_roles: [marketing_agent]
-    required_fields: [campaign, campaign_daily_spend_usd, confidence_score, rationale]
-    auto_execute:
-      max_campaign_daily_spend_usd: 2500     # bigger campaigns need a human
-      min_confidence: 0.97
-      require_evidence_sql: true
-      require_certified_evidence: true
+    approver_roles: [marketing_ops_approver]
     escalate_to: marketing-ops-approvers
+    mode: enforce
+    fields:
+      campaign: {type: string}
+      campaign_daily_spend_usd: {type: number, min: 0}
+      confidence_score: {type: number, min: 0, max: 1}
+      rationale: {type: string}
+    auto_execute:
+      - field: campaign_daily_spend_usd      # bigger campaigns need a human
+        max: 2500
+        message: "Campaign spends ${value:,.2f}/day; campaigns above ${limit:,.2f}/day need a human to pause."
+      - field: confidence_score
+        min: 0.97
+        message: "Confidence {value:.2f} is below the required {limit:.2f}."
+    evidence: {required: true, certified: true}
+
+    example:
+      campaign: CMP-1005
+      campaign_daily_spend_usd: 1700
+      confidence_score: 0.98
+      rationale: ROAS has been below 0.2 for 14 days.
+      evidence_sql: >-
+        SELECT cmpgn_id, SUM(spnd_amt_usd) AS spend FROM mktg_gold.fct_ad_spnd_dly GROUP BY cmpgn_id
+    scenarios:
+      - name: pausing a large campaign goes to a human
+        change: {campaign_daily_spend_usd: 9000}
+        expect: ESCALATE
+        reason: need a human to pause
+      - name: a diagnosis the agent is not sure of goes to a human
+        change: {confidence_score: 0.95}
+        expect: ESCALATE
+        reason: below the required
+      - name: a proposal with no evidence goes to a human
+        remove: [evidence_sql]
+        expect: ESCALATE
+        reason: cannot be audited
+      - name: a confidence that is not a probability is refused
+        change: {confidence_score: 1.4}
+        expect: DENY

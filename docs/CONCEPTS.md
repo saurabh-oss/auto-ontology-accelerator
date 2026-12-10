@@ -80,7 +80,7 @@ In this project's run, on a free API key: 8 tables in, 8 business terms out, 57 
 | --- | --- | --- |
 | **1. A model and a database** | Fast answers in plain language; SQL that runs | It guesses what columns mean, joins at the wrong level of detail, counts forecasts as revenue, and nothing shows whether the answer is right |
 | **2. + NVIDIA Auto Ontology** | Knows what tables and columns mean; follows verified joins; reuses certified formulas; returns its SQL | A formula is only as good as its last review; the model may reword one and lose a rule; anyone can ask anything, as often as they like; nothing stands between an answer and an action |
-| **3. + this project** | KPI definitions tested against known-correct values; reworded SQL caught before it drives an action; every caller verified, budgeted and audited; actions approved by written policy; a realistic practice warehouse | See the open items in [GAPS.md](GAPS.md) |
+| **3. + this project** | KPI definitions tested against known-correct values; reworded SQL caught before it drives an action; every caller verified, budgeted and audited; actions decided by written, tested policy; exceptions approved by a named person and recorded; a new action watched in shadow mode before it is trusted; a realistic practice warehouse | See the open items in [GAPS.md](GAPS.md) |
 
 What each level looked like in practice here:
 
@@ -95,12 +95,15 @@ The pieces that do this:
 | Synthetic warehouse | 24,233 generated rows with the traps real data has, so mistakes are cheap |
 | KPI packs | Each KPI as complete SQL with a known-correct value and the wrong queries it must not be confused with |
 | Guardrail gateway | Checks who is asking, limits how much, masks e-mail addresses, records every decision |
-| Policy engine | Decides whether an agent's proposed action runs, goes to a human, or is refused |
+| Policy engine | Decides whether an agent's proposed action runs, goes to a human, or is refused, from limits the business owner wrote down |
+| Decision ledger | Records every proposal, who approved or rejected it, and what happened, so that widening a limit is a decision made on evidence |
+| Workflow contracts | One file per agentic workflow: the numbers it relies on, the actions it may propose, who approves, and a rehearsal that runs on every change |
 | Model gate | Keeps the stack inside a free API key's rate limit |
 
 ## Where to go next
 
 - [README](../README.md): run it yourself in four commands
+- [WORKFLOWS.md](WORKFLOWS.md): how to build an agentic workflow on this, step by step
 - [ARCHITECTURE.md](ARCHITECTURE.md): how the pieces connect, and the trust model
 - [ENTERPRISE_ADOPTION.md](ENTERPRISE_ADOPTION.md): a plan for using it on Databricks, Snowflake or BigQuery, alongside the platform's own semantic layer
 - [GAPS.md](GAPS.md): what is not solved yet

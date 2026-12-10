@@ -76,6 +76,10 @@ class AgentRegistry:
 
         {"<sha256 of token>": {"identity": "marketing.agent@example.com",
                                "role": "marketing_agent"}}
+
+    Approvers are registered the same way, with a role that a policy names in
+    ``approver_roles``. A token is only ever one or the other: a policy that
+    lets one role both propose and approve an action is rejected as malformed.
     """
 
     def __init__(self, path: str | None) -> None:
@@ -357,6 +361,7 @@ class Settings:
     audit_log: str | None
     agent_registry: str | None
     packs_dir: str | None = None
+    decision_ledger: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -380,4 +385,5 @@ class Settings:
             audit_log=env("AOA_AUDIT_LOG") or None,
             agent_registry=env("AOA_AGENT_REGISTRY") or None,
             packs_dir=env("AOA_PACKS_DIR") or None,
+            decision_ledger=env("AOA_DECISION_LEDGER") or None,
         )

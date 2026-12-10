@@ -17,6 +17,17 @@ conventions:
   cancelled: "CANCELLED tasks are excluded from completion rates: they were never expected to be done."
   mandatory: "Compliance metrics use mandatory courses only (is_mand_flg)."
 
+# Machine-checkable form of the conventions, checked against the evidence SQL
+# behind every proposed action (see marketing_kpis.yaml). The only actions in
+# this domain act on overdue onboarding work, so evidence that reads the task
+# table must use the certified definition of "overdue".
+guards:
+  - table: hr_gold.fct_onb_task
+    rule: Overdue means PENDING and past its due date; there is no OVERDUE status.
+    require:
+      - "task_stat_cd = 'PENDING'"
+      - "due_dt < CURRENT_DATE"
+
 entities:
   - name: Employee
     table: hr_gold.dim_emp_mstr
@@ -90,6 +101,34 @@ metrics:
           SELECT COUNT(*) AS overdue_tasks
           FROM hr_gold.fct_onb_task t JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
           WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE
+
+  - name: Onboarding Backlog by System
+    term: Onboarding Task
+    unit: tasks
+    description: >-
+      For each system that owns onboarding steps: how many are overdue, how many
+      new hires are waiting on them, and how long the oldest has been overdue.
+      Active employees only.
+    sql: |
+      SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks, COUNT(DISTINCT t.emp_id) AS new_hires_affected,
+             MAX(CURRENT_DATE - t.due_dt) AS oldest_days_overdue
+      FROM hr_gold.fct_onb_task t
+      JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
+      WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE
+      GROUP BY t.sys_src_cd
+      ORDER BY overdue_tasks DESC, t.sys_src_cd
+    golden_rows: [{sys_src_cd: IDP, overdue_tasks: 11, new_hires_affected: 11, oldest_days_overdue: 113}, {sys_src_cd: ITSM, overdue_tasks: 5, new_hires_affected: 5, oldest_days_overdue: 103}, {sys_src_cd: LMS, overdue_tasks: 4, new_hires_affected: 4, oldest_days_overdue: 119}, {sys_src_cd: HRIS, overdue_tasks: 2, new_hires_affected: 2, oldest_days_overdue: 111}]
+    traps:
+      - name: treats every pending task as overdue
+        why: A pending task that is not yet due is on schedule. Counting it inflates the backlog.
+        sql: |
+          SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks, COUNT(DISTINCT t.emp_id) AS new_hires_affected,
+                 MAX(CURRENT_DATE - t.due_dt) AS oldest_days_overdue
+          FROM hr_gold.fct_onb_task t
+          JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
+          WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING'
+          GROUP BY t.sys_src_cd
+          ORDER BY overdue_tasks DESC, t.sys_src_cd
 
   - name: Mandatory Training Compliance Rate
     term: Learning Enrollment

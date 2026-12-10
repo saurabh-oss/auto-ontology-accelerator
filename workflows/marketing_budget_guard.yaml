@@ -1,0 +1,45 @@
+# Workflow contract: one agentic workflow, stated as something that can be checked.
+#
+# A contract names the decision an agent is trusted with and everything that
+# decision rests on. It holds no logic of its own:
+#
+#   meaning    `reads`     certified KPIs in semantic-packs/ (goldens, traps, guards)
+#   authority  `actions`   declared in policies/ (bounds, mode, approvers, scenarios)
+#   identity   `agent`, `approvers`   provisioned by scripts/bootstrap.ps1 as
+#              non-admin accounts and registered with the gateway by role
+#   rehearsal  what the workflow must propose, and what policy must decide, on
+#              the synthetic warehouse where the incidents are planted
+#
+# scripts/verify_workflows.ps1 checks that these agree with each other and runs
+# the rehearsal with the certified SQL and the gateway's own policy engine. No
+# model is involved, so it runs in CI.
+name: marketing_budget_guard
+title: Campaign budget guard
+owner: marketing-operations
+decision: Should budget move between campaigns today, and how much?
+
+agent:
+  identity: marketing.agent@example.com
+  role: marketing_agent
+  module: agents/marketing_diagnostic_agent.py
+
+approvers:
+  - identity: ops.approver@example.com
+    role: marketing_ops_approver
+
+reads:
+  pack: semantic-packs/marketing_kpis.yaml
+  metrics: [Inefficient Spend Ramp, Budget Utilization]
+
+actions: [campaign_budget_shift]
+
+rehearsal:
+  - name: the campaign whose return collapsed loses one week of its spend increase, unattended
+    action: campaign_budget_shift
+    match: {source_campaign: CMP-1005, target_campaign: CMP-1039, shift_amount_usd: 4357.08}
+    expect: AUTO_EXECUTE
+  - name: covering the over-budget campaign is too large to do unattended
+    action: campaign_budget_shift
+    match: {source_campaign: CMP-1007, target_campaign: CMP-1016, shift_amount_usd: 29117.01}
+    expect: ESCALATE
+    reason: exceeds the autonomous cap

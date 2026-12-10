@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Auto Ontology Accelerator — governed AI agents on NVIDIA Auto Ontology</title>
-<meta name="description" content="An open-source starting point for governed AI agents on NVIDIA Auto Ontology: a guardrail gateway, tested KPI packs, a synthetic enterprise warehouse and policy-gated actions.">
+<title>Auto Ontology Accelerator — the decision layer for enterprise agents</title>
+<meta name="description" content="An open-source decision layer for enterprise AI agents on NVIDIA Auto Ontology: actions bound to certified numbers, policy as tested code, approvals in a ledger, and autonomy earned from the record.">
 <meta property="og:title" content="Auto Ontology Accelerator">
-<meta property="og:description" content="Guardrail gateway, tested KPI packs, synthetic enterprise data and policy-gated actions for NVIDIA Auto Ontology.">
+<meta property="og:description" content="The decision layer for enterprise agents: evidence-bound actions, policy as tested code, a decision ledger and workflow contracts, on NVIDIA Auto Ontology.">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#fbfaf6">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b8f63'/%3E%3Cpath d='M9 22 16 9l7 13M12 17h8' stroke='%23fff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
@@ -29,7 +29,7 @@
     <a href="#architecture">Architecture</a>
     <a href="#gateway">Gateway</a>
     <a href="#policy">Policy</a>
-    <a href="#model-gate">Model gate</a>
+    <a href="#workflows">Workflows</a>
     <a href="#quickstart">Quickstart</a>
   </nav>
   <a class="btn btn-ink btn-sm" href="https://github.com/saurabh-oss/auto-ontology-accelerator">
@@ -46,17 +46,17 @@
   <div class="grid-fade" aria-hidden="true"></div>
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <p class="eyebrow"><span class="dot"></span>Open source · Apache-2.0 · runs on a laptop</p>
-      <h1>Let agents ask your data. <span class="grad">Not guess at it.</span></h1>
-      <p class="lede">A governed starting point for AI agents on <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a>. It adds what a team needs before agents go near enterprise numbers: KPI definitions that are tested, a gateway that checks who is asking, and a policy gate between a recommendation and an action.</p>
+      <p class="eyebrow"><span class="dot"></span>The decision layer for enterprise agents · open source</p>
+      <h1>Agents propose. <span class="grad">Proof and policy decide.</span></h1>
+      <p class="lede">Built on <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a>, for teams whose agents have to act and not only answer. An action must rest on a certified number, stay inside limits the business owner wrote and tested, and earn the right to run unattended from a record of human rulings. New to ontologies? <a href="#basics">Start here</a>.</p>
       <div class="cta">
         <a class="btn btn-accent" href="#quickstart">Run it in 4 commands <span aria-hidden="true">→</span></a>
-        <a class="btn btn-ghost" href="#basics">New to ontologies? Start here</a>
+        <a class="btn btn-ghost" href="#workflows">See a workflow contract</a>
       </div>
       <ul class="stats" aria-label="Project facts">
-        <li><b data-count="24233">24,233</b><span>synthetic rows with real-world traps</span></li>
-        <li><b data-count="12">12</b><span>certified KPIs, each with a golden value</span></li>
-        <li><b data-count="44">44</b><span>guardrail tests, no model needed</span></li>
+        <li><b data-count="13">13</b><span>certified KPIs, each with a golden value</span></li>
+        <li><b data-count="26">26</b><span>policy checks; every limit is exercised</span></li>
+        <li><b data-count="62">62</b><span>automated tests, no model needed</span></li>
         <li><b data-count="0">0</b><span>upstream files modified</span></li>
       </ul>
     </div>
@@ -184,7 +184,7 @@
       <div class="primer-copy reveal">
         <span class="step-no">3</span>
         <h3>What does this project add?</h3>
-        <p><b>Auto Ontology gives an agent a map. A map does not check who is driving, how fast they are going, or stop a wrong turn.</b> This project adds those rules of the road, around an unmodified Auto Ontology, plus a safe place to practise. Step through what changes at each level.</p>
+        <p><b>Auto Ontology gives an agent a map. A map does not check who is driving, how fast they are going, or stop a wrong turn.</b> This project adds those rules of the road, around an unmodified Auto Ontology, plus a driving record and a safe place to practise. Step through what changes at each level.</p>
       </div>
     </div>
     <div class="ladder reveal" id="ladder">
@@ -225,7 +225,7 @@
       </div>
     </div>
 
-    <p class="aside reveal">Both queries run without error against the same data. <code>scripts/verify_packs.ps1</code> executes all 12 certified metrics and all 5 traps on every change and in CI, with no model involved, and fails on any drift.</p>
+    <p class="aside reveal">Both queries run without error against the same data. <code>scripts/verify_packs.ps1</code> executes all 13 certified metrics and all 6 traps on every change and in CI, with no model involved, and fails on any drift.</p>
   </div>
 </section>
 
@@ -234,16 +234,19 @@
   <div class="wrap">
     <header class="section-head reveal">
       <p class="kicker">02 · What it adds</p>
-      <h2>Six layers around an unmodified upstream.</h2>
-      <p>NVIDIA Auto Ontology builds the semantic layer and answers questions. This repository wraps it through a compose overlay and environment settings only. Upstream is pinned by commit and never edited.</p>
+      <h2>A decision layer around an unmodified upstream.</h2>
+      <p>NVIDIA Auto Ontology builds the semantic layer and answers questions. This repository wraps it through a compose overlay and environment settings only. Upstream is pinned by commit and never edited. The first five pieces are what stands between an agent and an action.</p>
     </header>
     <div class="cards">
-      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></span><h3>A warehouse worth practising on</h3><p>Marketing and employee-experience data for a fictional company: 8 tables, deterministic, always ending yesterday. Fan-out joins, double-counted revenue, forecast mixed with actuals, derived statuses and PII are all in there.</p></article>
-      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.6 12.4l2.3 2.3 4.5-4.8"/></svg></span><h3>KPI packs that are tested</h3><p>ROAS, CAC, onboarding completion and nine more, each as complete SQL with a golden value and its trap queries. Registered into the ontology so agents retrieve the definition instead of inventing one.</p></article>
-      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.5-3.1 8-7.5 9.5-4.4-1.5-7.5-5-7.5-9.5V6z"/><path d="M9.2 12l2 2 3.6-4"/></svg></span><h3>A gateway that verifies identity</h3><p>Every request needs a credential upstream has verified, plus a declared identity that matches it. Anonymous, spoofed and admin callers are refused. Per-identity budgets, read-only routes, e-mail masking.</p></article>
-      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M7.5 20h9M5.5 8h13"/><path d="M5.5 8L3 14a2.9 2.9 0 0 0 5 0zM18.5 8L16 14a2.9 2.9 0 0 0 5 0z"/></svg></span><h3>Policy between advice and action</h3><p>An agent proposes; deterministic code decides: auto-execute, escalate to a human, or deny. Thresholds live in a YAML file under version control, and every decision records the policy's hash.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7h10.5M8.5 12h10.5M8.5 17h7"/><path d="M4.8 7h.01M4.8 12h.01M4.8 17h.01"/></svg></span><h3>Actions bound to evidence</h3><p>A proposal carries the SQL its numbers came from. That SQL is checked against the certified rules, so an action built on drifted SQL goes to a human with the missing rule named.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M7.5 20h9M5.5 8h13"/><path d="M5.5 8L3 14a2.9 2.9 0 0 0 5 0zM18.5 8L16 14a2.9 2.9 0 0 0 5 0z"/></svg></span><h3>Policy as tested code</h3><p>Actions are declared in YAML with the limits inside which an agent may act alone. Each carries scenarios that must be allowed, escalated or refused, and a verifier fails if a limit is never exercised.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h10a2 2 0 0 1 2 2v14H8a2 2 0 0 1-2-2z"/><path d="M9.5 8.5h5M9.5 12h5M9.5 15.5h2.5"/></svg></span><h3>A decision ledger</h3><p>Every proposal, human ruling and outcome is recorded. Only a named approver role may rule on an escalation, nobody approves their own proposal, and the agent carries out only what was approved.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h4v-4h4v-4h4V7h4"/></svg></span><h3>Autonomy that is earned</h3><p>A new action starts in shadow mode: policy decides, a person rules anyway, and both are kept. Before a limit is widened, it is replayed against the recorded proposals and how people ruled on them.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M9.5 14.5l2 2 3.5-4"/></svg></span><h3>Workflow contracts</h3><p>One file per workflow names the KPIs it relies on, the actions it may propose, the agent and the approvers, and a rehearsal. The rehearsal runs on every change, with no model.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.6 12.4l2.3 2.3 4.5-4.8"/></svg></span><h3>KPI packs that are tested</h3><p>ROAS, CAC, onboarding completion and ten more, each as complete SQL with a golden value and its trap queries. Registered into the ontology so agents retrieve the definition instead of inventing one.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.5-3.1 8-7.5 9.5-4.4-1.5-7.5-5-7.5-9.5V6z"/><path d="M9.2 12l2 2 3.6-4"/></svg></span><h3>A gateway that verifies identity</h3><p>Every request needs a credential upstream has verified, plus a declared identity that matches it. Anonymous, spoofed and admin callers are refused. Per-identity budgets, read-only routes, e-mail masking, an audit line per decision.</p></article>
+      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></span><h3>A warehouse worth practising on</h3><p>Marketing and employee-experience data for a fictional company: 8 tables, 24,233 rows, deterministic, always ending yesterday. Fan-out joins, double-counted revenue, derived statuses and planted incidents for the workflows to find.</p></article>
       <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 16.5a8 8 0 1 1 14.8 0"/><path d="M12 13.5l4.2-5.2"/><circle cx="12" cy="14" r="1.2"/></svg></span><h3>A model gate for free-tier keys</h3><p>A pacing proxy in front of the model provider keeps the whole stack under the per-minute quota and waits out refusals, so compilation finishes on a free key instead of failing in seconds.</p></article>
-      <article class="card reveal"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7h10.5M8.5 12h10.5M8.5 17h7"/><path d="M4.8 7h.01M4.8 12h.01M4.8 17h.01"/></svg></span><h3>Evidence you can audit</h3><p>One JSON line per gateway decision. The SQL behind an action is checked against the certified rules, so an action built on drifted SQL is escalated with the missing rule named.</p></article>
     </div>
   </div>
 </section>
@@ -254,13 +257,13 @@
     <header class="section-head reveal">
       <p class="kicker">03 · Architecture</p>
       <h2>One door in. Read‑only all the way down.</h2>
-      <p>Only two ports are published, both on loopback: the web UI and the gateway. Hover or tap a component to see what it does.</p>
+      <p>Only two ports are published, both on loopback: the web UI and the gateway. Agents, approvers and people in MCP clients all come through the gateway. Hover or tap a component to see what it does.</p>
     </header>
 
     <div class="arch reveal">
       <svg viewBox="0 0 1100 480" role="img" aria-labelledby="arch-title arch-desc" id="arch-svg">
         <title id="arch-title">Architecture diagram</title>
-        <desc id="arch-desc">People and agents reach NVIDIA Auto Ontology only through the guardrail gateway. Auto Ontology reads the warehouse with a select-only role and calls model endpoints through a pacing model gate. KPI packs and policy files feed the gateway and the ontology.</desc>
+        <desc id="arch-desc">People, agents and approvers reach the system only through the guardrail gateway, which also decides action proposals and keeps the decision ledger. Auto Ontology reads the warehouse with a select-only role and calls model endpoints through a pacing model gate. KPI packs, policy files and workflow contracts feed the gateway and the ontology.</desc>
         <defs>
           <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
         </defs>
@@ -269,6 +272,7 @@
 
         <g class="edges">
           <path id="e-person" d="M180 100H288"/>
+          <path id="e-approver" d="M180 180H288"/>
           <path id="e-agent" d="M180 260H288"/>
           <path id="e-gw-mcp" d="M460 110H518"/>
           <path id="e-gw-web" d="M460 250H518"/>
@@ -285,6 +289,7 @@
         </g>
         <g class="edge-labels">
           <text x="234" y="90" text-anchor="middle">MCP + sign‑in</text>
+          <text x="234" y="170" text-anchor="middle">rulings</text>
           <text x="234" y="250" text-anchor="middle">REST + token</text>
           <text x="778" y="368">SELECT only</text>
           <text x="1003" y="180">paced</text>
@@ -293,6 +298,7 @@
         <g class="packets" aria-hidden="true">
           <circle r="5" class="p-a"><animateMotion dur="2.2s" repeatCount="indefinite" path="M180 100H288"/></circle>
           <circle r="5" class="p-b"><animateMotion dur="2.2s" begin="1.1s" repeatCount="indefinite" path="M180 260H288"/></circle>
+          <circle r="5" class="p-d"><animateMotion dur="3.4s" begin="1.9s" repeatCount="indefinite" path="M180 180H288"/></circle>
           <circle r="5" class="p-a"><animateMotion dur="2.6s" begin=".5s" repeatCount="indefinite" path="M460 110H518"/></circle>
           <circle r="5" class="p-b"><animateMotion dur="2.6s" begin="1.6s" repeatCount="indefinite" path="M460 250H518"/></circle>
           <circle r="4.5" class="p-c"><animateMotion dur="3s" begin=".8s" repeatCount="indefinite" path="M842 138C880 138 880 104 918 104"/></circle>
@@ -302,14 +308,16 @@
         </g>
 
         <g class="node" tabindex="0" data-node="person"><rect x="30" y="70" width="150" height="60" rx="12"/><text x="105" y="96" text-anchor="middle" class="t">Person</text><text x="105" y="114" text-anchor="middle" class="s">in an MCP client</text></g>
-        <g class="node" tabindex="0" data-node="agent"><rect x="30" y="230" width="150" height="60" rx="12"/><text x="105" y="256" text-anchor="middle" class="t">Unattended agent</text><text x="105" y="274" text-anchor="middle" class="s">non-admin identity</text></g>
+        <g class="node" tabindex="0" data-node="agent"><rect x="30" y="230" width="150" height="60" rx="12"/><text x="105" y="256" text-anchor="middle" class="t">Workflow agent</text><text x="105" y="274" text-anchor="middle" class="s">non-admin identity</text></g>
+        <g class="node" tabindex="0" data-node="approver"><rect x="30" y="150" width="150" height="60" rx="12"/><text x="105" y="176" text-anchor="middle" class="t">Human approver</text><text x="105" y="194" text-anchor="middle" class="s">rules on escalations</text></g>
 
         <g class="node node-accent" tabindex="0" data-node="gateway"><rect x="290" y="60" width="170" height="242" rx="14"/><text x="375" y="90" text-anchor="middle" class="t">Guardrail gateway</text>
-          <g class="chips"><rect x="310" y="106" width="130" height="26" rx="13"/><text x="375" y="124" text-anchor="middle">identity</text>
-          <rect x="310" y="138" width="130" height="26" rx="13"/><text x="375" y="156" text-anchor="middle">budget</text>
-          <rect x="310" y="170" width="130" height="26" rx="13"/><text x="375" y="188" text-anchor="middle">redaction</text>
-          <rect x="310" y="202" width="130" height="26" rx="13"/><text x="375" y="220" text-anchor="middle">policy</text>
-          <rect x="310" y="234" width="130" height="26" rx="13"/><text x="375" y="252" text-anchor="middle">audit</text></g></g>
+          <g class="chips"><rect x="310" y="100" width="130" height="26" rx="13"/><text x="375" y="118" text-anchor="middle">identity</text>
+          <rect x="310" y="131" width="130" height="26" rx="13"/><text x="375" y="149" text-anchor="middle">budget</text>
+          <rect x="310" y="162" width="130" height="26" rx="13"/><text x="375" y="180" text-anchor="middle">redaction</text>
+          <rect x="310" y="193" width="130" height="26" rx="13"/><text x="375" y="211" text-anchor="middle">policy</text>
+          <rect x="310" y="224" width="130" height="26" rx="13"/><text x="375" y="242" text-anchor="middle">ledger</text>
+          <rect x="310" y="255" width="130" height="26" rx="13"/><text x="375" y="273" text-anchor="middle">audit</text></g></g>
 
         <g class="node" tabindex="0" data-node="mcp"><rect x="520" y="82" width="150" height="56" rx="12"/><text x="595" y="106" text-anchor="middle" class="t">MCP server</text><text x="595" y="124" text-anchor="middle" class="s">9 read-only tools</text></g>
         <g class="node" tabindex="0" data-node="web"><rect x="520" y="220" width="150" height="56" rx="12"/><text x="595" y="244" text-anchor="middle" class="t">Web app + API</text><text x="595" y="262" text-anchor="middle" class="s">auth · OAuth server</text></g>
@@ -321,11 +329,11 @@
 
         <g class="node" tabindex="0" data-node="store"><rect x="520" y="390" width="150" height="60" rx="12"/><text x="595" y="416" text-anchor="middle" class="t">Ontology store</text><text x="595" y="434" text-anchor="middle" class="s">Postgres + pgvector</text></g>
         <g class="node" tabindex="0" data-node="warehouse"><rect x="700" y="390" width="142" height="60" rx="12"/><text x="771" y="416" text-anchor="middle" class="t">Warehouse</text><text x="771" y="434" text-anchor="middle" class="s">mktg_gold · hr_gold</text></g>
-        <g class="node node-doc" tabindex="0" data-node="packs"><rect x="290" y="390" width="170" height="60" rx="12"/><text x="375" y="416" text-anchor="middle" class="t">KPI packs + policies</text><text x="375" y="434" text-anchor="middle" class="s">YAML in git</text></g>
+        <g class="node node-doc" tabindex="0" data-node="packs"><rect x="290" y="390" width="170" height="60" rx="12"/><text x="375" y="416" text-anchor="middle" class="t">Packs + policies</text><text x="375" y="434" text-anchor="middle" class="s">+ contracts · YAML in git</text></g>
       </svg>
       <aside class="arch-panel" id="arch-panel" aria-live="polite">
         <h3>Guardrail gateway</h3>
-        <p>The only way in for agents and MCP clients. It verifies identity with upstream, charges a per-identity budget, masks e-mail addresses in responses, evaluates action proposals and writes the audit log.</p>
+        <p>The only way in for agents, approvers and MCP clients. It verifies identity with upstream, charges a per-identity budget, masks e-mail addresses in responses, decides action proposals, keeps the decision ledger and writes the audit log.</p>
       </aside>
     </div>
   </div>
@@ -349,9 +357,9 @@
 <section class="section" id="policy">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">05 · Policy in the loop</p>
-      <h2>The agent proposes. Code decides.</h2>
-      <p>Approval is not left to a model's judgment. An agent submits its proposal and the SQL behind it; the gateway answers from thresholds in <code>policies/marketing_actions.yaml</code>. Move the controls: this panel runs the same rules.</p>
+      <p class="kicker">05 · Policy as tested code</p>
+      <h2>Written limits, proven by scenarios.</h2>
+      <p>Approval is not left to a model's judgment. An agent submits its proposal and the SQL behind it; the gateway answers from limits declared in <code>policies/marketing_actions.yaml</code>. The same file carries eleven scenarios for this action, and a verifier fails if any limit is never tripped. Move the controls: this panel runs the same rules.</p>
     </header>
 
     <div class="policy reveal">
@@ -360,11 +368,11 @@
         <label>Amount to shift <output id="o-amount"></output>
           <input type="range" id="p-amount" min="500" max="40000" step="1" value="4357"></label>
         <label>Source campaign budget <output id="o-budget"></output>
-          <input type="range" id="p-budget" min="20000" max="300000" step="5000" value="180000"></label>
+          <input type="range" id="p-budget" min="20000" max="300000" step="1000" value="191000"></label>
         <label>Confidence in the diagnosis <output id="o-conf"></output>
           <input type="range" id="p-conf" min="0.80" max="1" step="0.01" value="0.98"></label>
         <label>Already auto-approved today <output id="o-daily"></output>
-          <input type="range" id="p-daily" min="0" max="20000" step="500" value="0"></label>
+          <input type="range" id="p-daily" min="0" max="20000" step="1" value="0"></label>
         <div class="toggles">
           <label class="toggle"><input type="checkbox" id="p-evidence" checked><span></span>Evidence SQL attached</label>
           <label class="toggle"><input type="checkbox" id="p-certified" checked><span></span>Evidence applies certified filters</label>
@@ -386,24 +394,63 @@
         <div class="meters" id="meters" aria-hidden="true"></div>
         <div class="tiers" aria-hidden="true">
           <div class="tier" data-tier="AUTO_EXECUTE"><b>Tier 2</b><span>Agent acts</span></div>
-          <div class="tier" data-tier="ESCALATE"><b>Tier 3</b><span>Human approves</span></div>
+          <div class="tier" data-tier="ESCALATE"><b>Tier 3</b><span>Waits for a person</span></div>
           <div class="tier" data-tier="DENY"><b>Refused</b><span>Nothing happens</span></div>
         </div>
       </div>
     </div>
 
     <div class="terminal reveal" id="agent-terminal" aria-label="Recorded output of the diagnostic agent">
-      <div class="terminal-bar"><i></i><i></i><i></i><span>.\scripts\run_agent.ps1 — recorded run against the compiled ontology</span><button class="replay" type="button" id="replay">Replay</button></div>
+      <div class="terminal-bar"><i></i><i></i><i></i><span>.\scripts\run_agent.ps1 — recorded run of the campaign budget guard against the compiled ontology</span><button class="replay" type="button" id="replay">Replay</button></div>
       <pre><code id="terminal-out"></code></pre>
     </div>
   </div>
 </section>
 
-<!-- ============================ MODEL GATE ============================ -->
-<section class="section section-tint" id="model-gate">
+<!-- ============================ WORKFLOWS ============================ -->
+<section class="section section-tint" id="workflows">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">06 · The model gate</p>
+      <p class="kicker">06 · Workflow contracts</p>
+      <h2>One file per workflow. Rehearsed before it runs.</h2>
+      <p>A workflow is one decision an agent is trusted with. Its contract holds no logic. It names what the decision rests on, and a verifier checks that the parts agree and rehearses the whole thing on the practice warehouse, with no model. This is the second workflow in the repository, for people operations. No gateway code names it.</p>
+    </header>
+
+    <div class="contract reveal" id="contract">
+      <div class="trap-tabs contract-tabs" role="tablist" aria-label="Parts of a workflow contract"></div>
+      <div class="contract-body">
+        <pre><code id="contract-code"></code></pre>
+        <div class="contract-note">
+          <span class="tag tag-good" id="contract-file"></span>
+          <h3 id="contract-title"></h3>
+          <p id="contract-text"></p>
+          <p class="contract-check"><b>Checked by</b> <code id="contract-check"></code></p>
+          <p class="contract-owner"><b>Owned by</b> <span id="contract-owner"></span></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="sub-head reveal">
+      <h3>Earning autonomy: watch first, widen on evidence</h3>
+      <p>The onboarding action is new, so its policy says <code>mode: shadow</code>. The gateway decides as usual, sends everything to a person anyway, and the ledger keeps both. Then a candidate policy can be replayed against those recorded proposals without touching the live one.</p>
+    </div>
+    <div class="earn reveal" id="earn">
+      <div class="earn-bar" role="group" aria-label="Choose a policy">
+        <button type="button" class="chip" data-mode="live" aria-pressed="true">Live policy: shadow mode, limit 5</button>
+        <button type="button" class="chip" data-mode="candidate" aria-pressed="false">Candidate: enforce, limit 12</button>
+      </div>
+      <ul class="earn-rows" id="earn-rows"></ul>
+      <p class="earn-sum" id="earn-sum" aria-live="polite"></p>
+    </div>
+    <p class="aside reveal">Recorded from this project's run: four proposals by the onboarding agent on certified SQL, then <code>scripts/autonomy.ps1 replay</code> with a candidate policy. No approver had ruled when it was recorded, so the replay has nothing yet to say about whether the wider limit is safe. That is the point of keeping the record.</p>
+  </div>
+</section>
+
+<!-- ============================ MODEL GATE ============================ -->
+<section class="section" id="model-gate">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="kicker">07 · The model gate</p>
       <h2>What a free API key does under real load.</h2>
       <p>Measured against a live key: about 40 requests a minute are accepted, then everything is refused for a while. Upstream sends model calls in parallel and retries for seconds, so the first ingest lost almost every classification. The gate shares one budget across the stack and waits instead of failing.</p>
     </header>
@@ -429,19 +476,19 @@
 </section>
 
 <!-- ============================ QUICKSTART ============================ -->
-<section class="section" id="quickstart">
+<section class="section section-tint" id="quickstart">
   <div class="wrap two-col">
     <header class="section-head reveal">
-      <p class="kicker">07 · Quickstart</p>
+      <p class="kicker">08 · Quickstart</p>
       <h2>Four commands on Windows.</h2>
       <p>You need Docker Desktop, Git, and a free key from <a href="https://build.nvidia.com">build.nvidia.com</a>. No GPU, no local Python.</p>
       <ol class="steps">
         <li><b>Setup</b> clones upstream at the pinned commit, generates every secret and moves any busy port.</li>
         <li><b>Key</b> goes in one line of <code>.env</code>. Nothing else to configure.</li>
         <li><b>Up</b> builds and starts the stack and seeds the warehouse. The first build compiles upstream, so allow 15–40 minutes.</li>
-        <li><b>Bootstrap</b> connects the warehouse, creates the agent's non-admin account and starts compilation. Run it again when compilation finishes to register the KPIs.</li>
+        <li><b>Bootstrap</b> connects the warehouse, creates a non-admin account for every agent and approver named in a workflow contract, and starts compilation. Run it again when compilation finishes to register the KPIs.</li>
       </ol>
-      <p class="muted">Two things work before you have a key: <code>verify_packs.ps1</code> and <code>run_agent.ps1 -Evidence certified-sql</code>.</p>
+      <p class="muted">Four things work before you have a key: <code>verify_packs.ps1</code>, <code>verify_policies.ps1</code>, <code>verify_workflows.ps1</code> and <code>run_agent.ps1 -Evidence certified-sql</code>.</p>
     </header>
     <div class="reveal">
       <div class="code">
@@ -462,19 +509,22 @@ notepad .env
       </div>
       <div class="code">
         <div class="code-bar"><span>Then try</span><button type="button" class="copy" data-copy="try">Copy</button></div>
-<pre><code id="try">.\scripts\verify_packs.ps1    <span class="c"># prove the KPIs</span>
-.\scripts\run_agent.ps1       <span class="c"># diagnose and propose</span>
-.\scripts\stack.ps1 models    <span class="c"># model-call statistics</span></code></pre>
+<pre><code id="try">.\scripts\verify_packs.ps1        <span class="c"># prove the KPIs</span>
+.\scripts\verify_policies.ps1     <span class="c"># prove the limits</span>
+.\scripts\verify_workflows.ps1    <span class="c"># rehearse the workflows</span>
+.\scripts\run_agent.ps1           <span class="c"># diagnose and propose</span>
+.\scripts\approve.ps1 list        <span class="c"># what is waiting for a person</span>
+.\scripts\autonomy.ps1            <span class="c"># the record so far</span></code></pre>
       </div>
     </div>
   </div>
 </section>
 
 <!-- ============================ STATUS ============================ -->
-<section class="section section-tint" id="status">
+<section class="section" id="status">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">08 · Honest status</p>
+      <p class="kicker">09 · Honest status</p>
       <h2>A proof of concept, with its limits written down.</h2>
       <p>The README does not claim anything that has not been implemented and run. What is still open lives in a gap analysis, not in the fine print.</p>
     </header>
@@ -484,10 +534,12 @@ notepad .env
         <ul class="checks">
           <li>Clean start on a machine with ports 3000, 5432 and 8080 taken</li>
           <li>Ingest, embeddings, PII tagging and compilation on a free key</li>
-          <li>12 of 12 KPIs registered and passing upstream validation</li>
-          <li>Agent answers through the gateway match the certified SQL</li>
+          <li>13 of 13 KPIs registered and passing upstream validation</li>
+          <li>Both workflow agents' answers through the gateway match the certified SQL</li>
           <li>MCP sign-in through the gateway with a scripted client</li>
           <li>Drifted evidence is escalated, with the missing rule named</li>
+          <li>Two workflow contracts rehearsed in CI; every policy limit tripped by a scenario</li>
+          <li>Proposals, shadow decisions and outcomes recorded in the ledger, and a candidate policy replayed against them</li>
         </ul>
       </div>
       <div class="status-col reveal">
@@ -495,15 +547,18 @@ notepad .env
         <ul class="checks open">
           <li>Every query runs as one read-only role: no per-user row security yet</li>
           <li>Models paraphrase: a time window can drift where filters cannot</li>
-          <li>Budgets count calls, not tokens; counters live in memory</li>
+          <li>Budgets count calls, not tokens; counters and the ledger live in one process</li>
           <li>Redaction covers e-mail patterns only</li>
           <li>Desktop MCP clients not yet tried against the gateway</li>
-          <li>Actions are simulated; approvals are a file, not a workflow</li>
+          <li>Actions are simulated. Approval is tested but has not been run live, and approvers use a command line</li>
+          <li>A repeated proposal is not recognised; only the daily caps stop it</li>
+          <li>The autonomy record holds a handful of sample proposals, not weeks of real ones</li>
         </ul>
       </div>
     </div>
     <div class="cta center reveal">
       <a class="btn btn-accent" href="https://github.com/saurabh-oss/auto-ontology-accelerator">Open the repository <span aria-hidden="true">→</span></a>
+      <a class="btn btn-ghost" href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/WORKFLOWS.md">Build your own workflow</a>
       <a class="btn btn-ghost" href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/ENTERPRISE_ADOPTION.md">Plan for your own platform</a>
       <a class="btn btn-ghost" href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/GAPS.md">Read the gap analysis</a>
       <a class="btn btn-ghost" href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/ARCHITECTURE.md">Architecture notes</a>

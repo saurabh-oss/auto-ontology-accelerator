@@ -193,6 +193,8 @@ services:
       AOA_ALLOWED_TOOLS: ${AOA_ALLOWED_TOOLS:-}
       AOA_POLICY_DIR: /policies
       AOA_AUDIT_LOG: /var/log/aoa/audit.jsonl
+      # Proposals, human rulings and outcomes. Read by scripts/autonomy.ps1.
+      AOA_DECISION_LEDGER: /var/log/aoa/decisions.jsonl
       AOA_AGENT_REGISTRY: /var/lib/aoa/agent-registry.json
       AOA_PACKS_DIR: /packs
     volumes:

@@ -11,6 +11,8 @@ upstream leaves to the deployer:
   surface    optional MCP tool allow-list; REST limited to read operations
   redaction  e-mail addresses masked in everything that leaves
   policy     deterministic approve / escalate / deny for autonomous actions
+  ledger     every proposal, the human ruling on each escalation and what the
+             agent then did, so autonomy can be widened on evidence
   audit      one JSON line per decision
 
 Upstream is never modified; this process only proxies to it.
@@ -43,6 +45,7 @@ from guardrails import (
     Settings,
     redact,
 )
+from ledger import DecisionLedger, LedgerError
 from policy import PolicyEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -92,6 +95,7 @@ def create_app(
         app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions)
         app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir)
         app.state.audit = AuditLog(cfg.audit_log)
+        app.state.ledger = DecisionLedger(cfg.decision_ledger)
         logger.info(
             "gateway up: mcp=%s api=%s enforce_identity_header=%s redact_pii=%s",
             cfg.upstream_mcp_url, cfg.upstream_api_url, cfg.enforce_identity_header, cfg.redact_pii,
@@ -103,7 +107,7 @@ def create_app(
 
     app = FastAPI(
         title="Auto Ontology Accelerator - Guardrail Gateway",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -334,15 +338,105 @@ def create_app(
             )
         params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
         decision = app.state.policy.evaluate(caller.identity, caller.role, payload["action"], params)
+        # Recorded so an approver can see what was proposed; evidence SQL may
+        # quote literals, so it goes through the same redaction as responses.
+        recorded = json.loads(redact(json.dumps(params, default=str).encode()).decode())
+        app.state.ledger.propose(decision, caller.identity, caller.role, recorded)
         app.state.audit.write(
             request_id=request.state.request_id, route="/policy/evaluate", method="POST", identity=caller.identity,
             role=caller.role, decision=decision.decision, action=decision.action, decision_id=decision.decision_id,
-            reasons=decision.reasons, policy_version=decision.policy_version,
-            # Recorded so an approver can see what was proposed; evidence SQL may
-            # quote literals, so it goes through the same redaction as responses.
-            params=json.loads(redact(json.dumps(params, default=str).encode()).decode()),
+            reasons=decision.reasons, policy_version=decision.policy_version, mode=decision.mode,
+            would_have=decision.would_have, params=recorded,
         )
         return JSONResponse(decision.as_dict(), headers={"x-aoa-request-id": request.state.request_id})
+
+    # -- gateway-native: the decision ledger --------------------------------------
+    def as_guardrail(err: GuardrailError | LedgerError) -> GuardrailError:
+        return err if isinstance(err, GuardrailError) else GuardrailError(err.status, err.code, err.message)
+
+    def may_see(caller: Caller, record: dict[str, Any]) -> bool:
+        return record["proposed_by"].lower() == caller.identity.lower() or app.state.policy.may_approve(
+            caller.role, record["action"]
+        )
+
+    async def json_body(request: Request) -> dict[str, Any]:
+        try:
+            payload = json.loads(await request.body() or b"{}")
+        except ValueError:
+            payload = None
+        return payload if isinstance(payload, dict) else {}
+
+    @app.get("/decisions")
+    async def decisions_list(request: Request) -> Response:
+        """An agent sees its own proposals; an approver sees those it may rule on."""
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+        except GuardrailError as err:
+            return refuse(request, err, "/decisions")
+        found = app.state.ledger.records(lambda r: may_see(caller, r), request.query_params.get("status"))
+        return JSONResponse({"decisions": found})
+
+    @app.get("/decisions/{decision_id}")
+    async def decisions_get(request: Request, decision_id: str) -> Response:
+        caller: Caller | None = None
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+            record = app.state.ledger.get(decision_id)
+            if not may_see(caller, record):
+                raise GuardrailError(403, "not_your_decision", "You neither proposed this action nor may approve it.")
+        except (GuardrailError, LedgerError) as err:
+            return refuse(request, as_guardrail(err), "/decisions/{id}", caller)
+        return JSONResponse(record)
+
+    @app.post("/decisions/{decision_id}/resolve")
+    async def decisions_resolve(request: Request, decision_id: str) -> Response:
+        """A human approver rules on an escalation. Never the proposer, never a proposing role."""
+        route = "/decisions/{id}/resolve"
+        caller: Caller | None = None
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+            body = await json_body(request)
+            verdict = {"approve": "approved", "reject": "rejected"}.get(str(body.get("verdict")))
+            if verdict is None:
+                raise GuardrailError(400, "bad_request", 'Body must be JSON: {"verdict": "approve" | "reject", "note": "..."}.')
+            record = app.state.ledger.get(decision_id)
+            if not app.state.policy.may_approve(caller.role, record["action"]):
+                raise GuardrailError(403, "not_an_approver", f"Role '{caller.role}' may not rule on '{record['action']}'.")
+            if record["proposed_by"].lower() == caller.identity.lower():
+                raise GuardrailError(403, "self_approval", "The identity that proposed an action may not approve it.")
+            note = json.loads(redact(json.dumps(str(body.get("note") or "")).encode()).decode())
+            record = app.state.ledger.resolve(decision_id, caller.identity, verdict, note)
+        except (GuardrailError, LedgerError) as err:
+            return refuse(request, as_guardrail(err), route, caller)
+        app.state.audit.write(
+            request_id=request.state.request_id, route=route, method="POST", identity=caller.identity, role=caller.role,
+            decision=verdict, action=record["action"], decision_id=decision_id,
+        )
+        return JSONResponse(record, headers={"x-aoa-request-id": request.state.request_id})
+
+    @app.post("/decisions/{decision_id}/outcome")
+    async def decisions_outcome(request: Request, decision_id: str) -> Response:
+        """The proposing agent reports what it did. Refused unless the action was auto-executed or approved."""
+        route = "/decisions/{id}/outcome"
+        caller: Caller | None = None
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+            body = await json_body(request)
+            status = str(body.get("status"))
+            if status not in ("executed", "failed"):
+                raise GuardrailError(400, "bad_request", 'Body must be JSON: {"status": "executed" | "failed", "detail": "..."}.')
+            record = app.state.ledger.get(decision_id)
+            if record["proposed_by"].lower() != caller.identity.lower():
+                raise GuardrailError(403, "not_your_decision", "Only the identity that proposed an action may report its outcome.")
+            detail = json.loads(redact(json.dumps(str(body.get("detail") or "")).encode()).decode())
+            record = app.state.ledger.outcome(decision_id, caller.identity, status, detail)
+        except (GuardrailError, LedgerError) as err:
+            return refuse(request, as_guardrail(err), route, caller)
+        app.state.audit.write(
+            request_id=request.state.request_id, route=route, method="POST", identity=caller.identity, role=caller.role,
+            decision=status, action=record["action"], decision_id=decision_id,
+        )
+        return JSONResponse(record, headers={"x-aoa-request-id": request.state.request_id})
 
     return app
 

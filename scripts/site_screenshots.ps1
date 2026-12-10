@@ -29,7 +29,9 @@ $shots = @(
     @("site-traps", "#problem .section-head", "#trap"),
     @("site-architecture", "#architecture .section-head", ".arch"),
     @("site-gateway", "#gateway .section-head", "#sim-inspector"),
-    @("site-policy", "#policy .section-head", ".policy")
+    @("site-policy", "#policy .section-head", ".policy"),
+    @("site-workflows", "#workflows .section-head", "#contract"),
+    @("site-autonomy", ".sub-head:has(+ #earn)", "#earn")
 )
 
 $browser = @(

@@ -1,6 +1,6 @@
 """Policy-in-the-loop decisions for autonomous agent actions.
 
-An agent that wants to *act* (move budget, pause a campaign) submits a proposal
+An agent that wants to *act* (move budget, nudge a queue) submits a proposal
 here first. The decision is computed by this code from a YAML policy file, never
 by a language model, and is one of:
 
@@ -8,8 +8,24 @@ by a language model, and is one of:
     ESCALATE      well-formed but outside a bound: a human must approve
     DENY          not permitted at all (unknown action, wrong role, malformed)
 
+Actions are *declared*, not coded. A policy file states the shape of a proposal
+(``fields``), what makes it invalid (``deny_if``), the bounds inside which it may
+run unattended (``auto_execute``, ``daily_total``, ``daily_count``), the evidence
+it must carry (``evidence``) and who may approve an exception
+(``approver_roles``). Adding a workflow therefore means adding YAML, not changing
+this module.
+
+Two things make a policy safe to change:
+
+  scenarios  every action ships example proposals with the decision they must
+             get; ``run_scenarios`` proves them, and proves every bound is
+             tripped by at least one of them
+  shadow     ``mode: shadow`` turns every would-be AUTO_EXECUTE into an ESCALATE
+             while recording what would have happened, so a new workflow can be
+             observed before it is trusted
+
 Thresholds live in ``policies/*.yaml`` so they are reviewed and versioned like
-code. Each decision carries the SHA-256 of the policy file that produced it.
+code. Each decision carries the SHA-256 of the policy files that produced it.
 """
 
 from __future__ import annotations
@@ -28,6 +44,11 @@ import yaml
 AUTO_EXECUTE = "AUTO_EXECUTE"
 ESCALATE = "ESCALATE"
 DENY = "DENY"
+VERDICTS = (AUTO_EXECUTE, ESCALATE, DENY)
+MODES = ("enforce", "shadow")
+EVIDENCE_FIELD = "evidence_sql"
+FIELD_TYPES = ("string", "number", "boolean")
+SHADOW_REASON = "Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy."
 
 
 @dataclass
@@ -38,6 +59,14 @@ class Decision:
     policy_version: str
     decision_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     escalate_to: str | None = None
+    mode: str = "enforce"
+    # The verdict before shadow mode was applied. Equal to `decision` when enforcing.
+    would_have: str = ""
+    # Which bounds this proposal tripped (internal: used to measure scenario coverage).
+    tripped: list[str] = field(default_factory=list, repr=False)
+
+    def __post_init__(self) -> None:
+        self.would_have = self.would_have or self.decision
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -47,6 +76,8 @@ class Decision:
             "reasons": self.reasons,
             "escalate_to": self.escalate_to,
             "policy_version": self.policy_version,
+            "mode": self.mode,
+            "would_have": self.would_have,
         }
 
 
@@ -106,15 +137,151 @@ class EvidenceGuards:
         return found
 
 
+# --------------------------------------------------------------------------- #
+# Declared actions
+# --------------------------------------------------------------------------- #
+def _field_rule(name: str, spec: dict[str, Any]) -> str:
+    """The sentence a proposal is denied with when a field has the wrong shape."""
+    kind = spec.get("type")
+    if kind == "string":
+        return f"{name} must be a non-empty string."
+    if kind == "boolean":
+        return f"{name} must be true or false."
+    low = spec.get("min", spec.get("min_exclusive"))
+    high = spec.get("max")
+    if low is not None and high is not None:
+        return f"{name} must be a number between {low:g} and {high:g}."
+    if spec.get("min_exclusive") == 0:
+        return f"{name} must be a positive number."
+    if spec.get("min") == 0:
+        return f"{name} must be a non-negative number."
+    if spec.get("min_exclusive") is not None:
+        return f"{name} must be a number above {spec['min_exclusive']:g}."
+    if low is not None:
+        return f"{name} must be a number of at least {low:g}."
+    if high is not None:
+        return f"{name} must be a number of at most {high:g}."
+    return f"{name} must be a number."
+
+
+def _field_ok(spec: dict[str, Any], value: Any) -> bool:
+    kind = spec.get("type")
+    if kind == "string":
+        return isinstance(value, str) and bool(value.strip())
+    if kind == "boolean":
+        return isinstance(value, bool)
+    number = _number(value)
+    if number is None:
+        return False
+    if spec.get("min") is not None and number < spec["min"]:
+        return False
+    if spec.get("min_exclusive") is not None and number <= spec["min_exclusive"]:
+        return False
+    return not (spec.get("max") is not None and number > spec["max"])
+
+
+def _bound_id(index: int, bound: dict[str, Any]) -> str:
+    subject = bound.get("field") or "/".join(str(f) for f in bound.get("ratio_pct") or [])
+    test = next((k for k in ("max", "min", "equals") if k in bound), "?")
+    return f"auto_execute[{index}] {subject} {test}"
+
+
+def validate_action(name: str, spec: Any) -> list[str]:
+    """Problems that make an action's policy unusable. Empty when it is well formed."""
+    if not isinstance(spec, dict):
+        return [f"{name}: must be a mapping."]
+    out: list[str] = []
+    fields = spec.get("fields")
+    if not isinstance(fields, dict) or not fields:
+        return [f"{name}: 'fields' must declare the shape of a proposal."]
+    for fname, fspec in fields.items():
+        if not isinstance(fspec, dict) or fspec.get("type") not in FIELD_TYPES:
+            out.append(f"{name}: field '{fname}' needs a type of {', '.join(FIELD_TYPES)}.")
+        elif fspec["type"] == "number":
+            for key in ("min", "max", "min_exclusive"):
+                if key in fspec and _number(fspec[key]) is None:
+                    out.append(f"{name}: field '{fname}' has a non-numeric '{key}'.")
+
+    def numeric_field(fname: Any, where: str, required: bool = True) -> None:
+        declared = fields.get(fname) if isinstance(fname, str) else None
+        if not isinstance(declared, dict) or declared.get("type") != "number":
+            out.append(f"{name}: {where} refers to '{fname}', which is not a declared number field.")
+        elif required and declared.get("optional"):
+            out.append(f"{name}: {where} refers to '{fname}', which must not be optional.")
+
+    roles = [str(r) for r in spec.get("allowed_roles") or []]
+    approvers = [str(r) for r in spec.get("approver_roles") or []]
+    if not roles:
+        out.append(f"{name}: 'allowed_roles' must name who may propose this action.")
+    if not approvers:
+        out.append(f"{name}: 'approver_roles' must name who may approve an escalation.")
+    if set(roles) & set(approvers):
+        out.append(f"{name}: a role may not both propose and approve ({', '.join(sorted(set(roles) & set(approvers)))}).")
+    if spec.get("mode", "enforce") not in MODES:
+        out.append(f"{name}: 'mode' must be one of {', '.join(MODES)}.")
+
+    for i, rule in enumerate(spec.get("deny_if") or []):
+        pair = (rule.get("differ") or rule.get("not_above")) if isinstance(rule, dict) else None
+        if not isinstance(pair, list) or len(pair) != 2 or any(f not in fields for f in pair):
+            out.append(f"{name}: deny_if[{i}] needs 'differ' or 'not_above' naming two declared fields.")
+        elif isinstance(rule, dict) and rule.get("not_above"):
+            for fname in pair:
+                numeric_field(fname, f"deny_if[{i}]")
+
+    for i, bound in enumerate(spec.get("auto_execute") or []):
+        if not isinstance(bound, dict) or ("field" in bound) == ("ratio_pct" in bound):
+            out.append(f"{name}: auto_execute[{i}] needs exactly one of 'field' or 'ratio_pct'.")
+            continue
+        tests = [k for k in ("max", "min", "equals") if k in bound]
+        if len(tests) != 1:
+            out.append(f"{name}: auto_execute[{i}] needs exactly one of 'max', 'min' or 'equals'.")
+            continue
+        if "ratio_pct" in bound:
+            pair = bound["ratio_pct"]
+            if not isinstance(pair, list) or len(pair) != 2:
+                out.append(f"{name}: auto_execute[{i}] 'ratio_pct' needs two fields.")
+            else:
+                for fname in pair:
+                    numeric_field(fname, f"auto_execute[{i}]")
+        elif bound["field"] not in fields:
+            out.append(f"{name}: auto_execute[{i}] refers to undeclared field '{bound['field']}'.")
+        elif tests[0] != "equals":
+            numeric_field(bound["field"], f"auto_execute[{i}]", required=False)
+        if tests[0] != "equals" and _number(bound[tests[0]]) is None:
+            out.append(f"{name}: auto_execute[{i}] has a non-numeric '{tests[0]}'.")
+
+    total = spec.get("daily_total")
+    if total is not None:
+        if not isinstance(total, dict) or _number(total.get("max")) is None:
+            out.append(f"{name}: 'daily_total' needs a field and a numeric max.")
+        else:
+            numeric_field(total.get("field"), "daily_total")
+    count = spec.get("daily_count")
+    if count is not None and (not isinstance(count, dict) or _number(count.get("max")) is None):
+        out.append(f"{name}: 'daily_count' needs a numeric max.")
+    return out
+
+
+def _say(bound: dict[str, Any], default: str, **values: Any) -> str:
+    template = bound.get("message")
+    if not template:
+        return default
+    try:
+        return str(template).format(**values)
+    except (KeyError, IndexError, ValueError):
+        return default
+
+
 class PolicyEngine:
     def __init__(self, policy_dir: str, packs_dir: str | None = None) -> None:
         self._dir = Path(policy_dir)
         self._guards = EvidenceGuards(packs_dir)
         self._actions: dict[str, dict[str, Any]] = {}
+        self._problems: dict[str, list[str]] = {}
         self._version = "none"
         self._stamp: tuple[tuple[str, float], ...] = ()
-        # (identity, action, UTC day) -> USD auto-approved so far. In-memory.
-        self._daily: dict[tuple[str, str, str], float] = {}
+        # (identity, action, UTC day) -> [USD-or-unit total, count] auto-approved so far. In-memory.
+        self._daily: dict[tuple[str, str, str], list[float]] = {}
         self._lock = threading.Lock()
 
     # -- loading ------------------------------------------------------------
@@ -124,15 +291,18 @@ class PolicyEngine:
         if stamp == self._stamp:
             return
         actions: dict[str, dict[str, Any]] = {}
+        problems: dict[str, list[str]] = {}
         digest = hashlib.sha256()
         for f in files:
             raw = f.read_bytes()
             digest.update(f.name.encode() + b"\0" + raw)
             doc = yaml.safe_load(raw) or {}
             for name, spec in (doc.get("actions") or {}).items():
-                if isinstance(spec, dict):
-                    actions[str(name)] = spec
-        self._actions, self._stamp = actions, stamp
+                found = validate_action(str(name), spec)
+                if found:
+                    problems[str(name)] = found
+                actions[str(name)] = spec if isinstance(spec, dict) else {}
+        self._actions, self._problems, self._stamp = actions, problems, stamp
         self._version = digest.hexdigest()[:16] if files else "none"
 
     @property
@@ -142,104 +312,212 @@ class PolicyEngine:
 
     def describe(self) -> dict[str, Any]:
         self._load_if_changed()
-        return {"policy_version": self._version, "actions": self._actions}
+        return {"policy_version": self._version, "actions": self._actions, "problems": self._problems}
+
+    def action(self, name: str) -> dict[str, Any] | None:
+        self._load_if_changed()
+        return self._actions.get(name)
+
+    def problems(self) -> dict[str, list[str]]:
+        self._load_if_changed()
+        return self._problems
+
+    def may_approve(self, role: str, action: str) -> bool:
+        spec = self.action(action) or {}
+        return role in [str(r) for r in spec.get("approver_roles") or []]
 
     # -- evaluation ---------------------------------------------------------
-    def evaluate(self, identity: str, role: str, action: str, params: dict[str, Any]) -> Decision:
+    def evaluate(
+        self, identity: str, role: str, action: str, params: dict[str, Any], now: float | None = None
+    ) -> Decision:
+        """Decide one proposal. ``now`` (epoch seconds) lets a replay use the original time."""
         with self._lock:
             self._load_if_changed()
             spec = self._actions.get(action)
             if spec is None:
                 return Decision(DENY, action, [f"No policy defines the action '{action}'."], self._version)
+            if action in self._problems:
+                return Decision(
+                    DENY, action, [f"The policy for '{action}' is malformed: {self._problems[action][0]}"], self._version
+                )
+            mode = str(spec.get("mode", "enforce"))
 
-            allowed_roles = [str(r) for r in spec.get("allowed_roles") or []]
-            if allowed_roles and role not in allowed_roles:
-                return Decision(DENY, action, [f"Role '{role}' may not propose '{action}'."], self._version)
+            def deny(reason: str) -> Decision:
+                return Decision(DENY, action, [reason], self._version, mode=mode)
 
-            missing = [f for f in spec.get("required_fields") or [] if params.get(f) in (None, "")]
+            if role not in [str(r) for r in spec["allowed_roles"]]:
+                return deny(f"Role '{role}' may not propose '{action}'.")
+
+            fields: dict[str, dict[str, Any]] = spec["fields"]
+            missing = [f for f, s in fields.items() if not s.get("optional") and params.get(f) in (None, "")]
             if missing:
-                return Decision(DENY, action, [f"Missing required field(s): {', '.join(missing)}."], self._version)
+                return deny(f"Missing required field(s): {', '.join(missing)}.")
+            for fname, fspec in fields.items():
+                if params.get(fname) is not None and not _field_ok(fspec, params[fname]):
+                    return deny(_field_rule(fname, fspec))
+            for rule in spec.get("deny_if") or []:
+                if rule.get("differ"):
+                    a, b = rule["differ"]
+                    if params.get(a) == params.get(b):
+                        return deny(_say(rule, f"{a} and {b} must differ."))
+                else:
+                    a, b = rule["not_above"]
+                    if float(params[a]) > float(params[b]):
+                        return deny(_say(rule, f"{a} must not exceed {b}."))
 
-            handler = getattr(self, f"_check_{spec.get('kind', action)}", None)
-            if handler is None:
-                return Decision(DENY, action, [f"No evaluator for action kind '{spec.get('kind', action)}'."], self._version)
+            reasons, tripped = self._bounds(spec, params)
 
-            verdict, reasons = handler(identity, action, spec.get("auto_execute") or {}, params)
-            return Decision(
-                verdict, action, reasons, self._version,
-                escalate_to=spec.get("escalate_to") if verdict == ESCALATE else None,
-            )
+            evidence = spec.get("evidence") or {}
+            if evidence.get("required", True) and params.get(EVIDENCE_FIELD) in (None, ""):
+                reasons.append("No evidence SQL was attached, so the diagnosis cannot be audited.")
+                tripped.append("evidence required")
+            elif evidence.get("certified", True):
+                broken = self._guards.violations(str(params.get(EVIDENCE_FIELD) or ""))
+                reasons.extend(broken)
+                tripped.extend(["evidence certified"] * bool(broken))
 
-    def _check_budget_shift(
-        self, identity: str, action: str, limits: dict[str, Any], p: dict[str, Any]
-    ) -> tuple[str, list[str]]:
-        amount = _number(p.get("shift_amount_usd"))
-        confidence = _number(p.get("confidence_score"))
-        source_budget = _number(p.get("source_budget_usd"))
-        if amount is None or amount <= 0:
-            return DENY, ["shift_amount_usd must be a positive number."]
-        if confidence is None or not 0 <= confidence <= 1:
-            return DENY, ["confidence_score must be a number between 0 and 1."]
-        if source_budget is None or source_budget <= 0:
-            return DENY, ["source_budget_usd must be a positive number."]
-        if p.get("source_campaign") == p.get("target_campaign"):
-            return DENY, ["source_campaign and target_campaign must differ."]
-        if amount > source_budget:
-            return DENY, ["shift_amount_usd exceeds the source campaign's budget."]
+            day = time.strftime("%Y-%m-%d", time.gmtime(now))
+            used = self._daily.get((identity, action, day), [0.0, 0.0])
+            amount = 0.0
+            total = spec.get("daily_total")
+            if total:
+                amount = float(params.get(total["field"]) or 0.0)
+                if used[0] + amount > total["max"]:
+                    reasons.append(_say(
+                        total,
+                        f"Would bring today's autonomous total of {total['field']} to {used[0] + amount:g}; "
+                        f"the daily limit is {total['max']:g}.",
+                        value=used[0] + amount, limit=total["max"],
+                    ))
+                    tripped.append("daily_total")
+            count = spec.get("daily_count")
+            if count and used[1] + 1 > count["max"]:
+                reasons.append(_say(
+                    count,
+                    f"Would be autonomous action {used[1] + 1:g} today; the daily limit is {count['max']:g}.",
+                    value=used[1] + 1, limit=count["max"],
+                ))
+                tripped.append("daily_count")
 
+            if reasons:
+                return Decision(
+                    ESCALATE, action, reasons, self._version,
+                    escalate_to=spec.get("escalate_to"), mode=mode, tripped=tripped,
+                )
+            # Counted in shadow mode too, so `would_have` stays faithful to what
+            # enforcing the same policy would have done with the same proposals.
+            self._daily[(identity, action, day)] = [used[0] + amount, used[1] + 1]
+            if mode == "shadow":
+                return Decision(
+                    ESCALATE, action, [SHADOW_REASON], self._version,
+                    escalate_to=spec.get("escalate_to"), mode=mode, would_have=AUTO_EXECUTE,
+                )
+            return Decision(AUTO_EXECUTE, action, ["Within every autonomous bound."], self._version, mode=mode)
+
+    @staticmethod
+    def _bounds(spec: dict[str, Any], params: dict[str, Any]) -> tuple[list[str], list[str]]:
         reasons: list[str] = []
-        max_usd = _number(limits.get("max_shift_usd"))
-        if max_usd is not None and amount > max_usd:
-            reasons.append(f"Shift ${amount:,.2f} exceeds the autonomous cap of ${max_usd:,.2f}.")
-        max_pct = _number(limits.get("max_shift_pct_of_source_budget"))
-        pct = amount / source_budget * 100
-        if max_pct is not None and pct > max_pct:
-            reasons.append(f"Shift is {pct:.1f}% of the source budget; the autonomous limit is {max_pct:g}%.")
-        min_conf = _number(limits.get("min_confidence"))
-        if min_conf is not None and confidence < min_conf:
-            reasons.append(f"Confidence {confidence:.2f} is below the required {min_conf:.2f}.")
-        if p.get("touches_pii_segment") and limits.get("escalate_if_pii_segment", True):
-            reasons.append("The action targets an audience segment built on restricted PII.")
-        if p.get("evidence_sql") in (None, "") and limits.get("require_evidence_sql", True):
-            reasons.append("No evidence SQL was attached, so the diagnosis cannot be audited.")
-        elif limits.get("require_certified_evidence", True):
-            reasons.extend(self._guards.violations(str(p.get("evidence_sql") or "")))
+        tripped: list[str] = []
+        for index, bound in enumerate(spec.get("auto_execute") or []):
+            if "ratio_pct" in bound:
+                top, bottom = (float(params[f]) for f in bound["ratio_pct"])
+                subject = " / ".join(bound["ratio_pct"])
+                value: Any = top / bottom * 100 if bottom else float("inf")
+            else:
+                subject = bound["field"]
+                value = params.get(subject)
+                if value is None and spec["fields"][subject]["type"] == "boolean":
+                    value = False
+            if "equals" in bound:
+                limit = bound["equals"]
+                failed = value != limit
+                default = f"{subject} must be {str(limit).lower() if isinstance(limit, bool) else limit} to run unattended."
+            elif value is None:
+                # An optional number that was not supplied cannot be shown to be inside a bound.
+                limit = bound.get("max", bound.get("min"))
+                failed, default = True, f"{subject} was not supplied, so its bound cannot be checked."
+            elif "max" in bound:
+                limit = bound["max"]
+                failed = float(value) > limit
+                default = f"{subject} is {float(value):g}; the autonomous limit is {limit:g}."
+            else:
+                limit = bound["min"]
+                failed = float(value) < limit
+                default = f"{subject} is {float(value):g}; the autonomous minimum is {limit:g}."
+            if failed:
+                reasons.append(_say(bound, default, value=value, limit=limit))
+                tripped.append(_bound_id(index, bound))
+        return reasons, tripped
 
-        day = time.strftime("%Y-%m-%d", time.gmtime())
-        key = (identity, action, day)
-        spent = self._daily.get(key, 0.0)
-        max_daily = _number(limits.get("max_daily_total_usd"))
-        if max_daily is not None and spent + amount > max_daily:
-            reasons.append(
-                f"Would bring today's autonomous total to ${spent + amount:,.2f}; the daily limit is ${max_daily:,.2f}."
-            )
 
-        if reasons:
-            return ESCALATE, reasons
-        self._daily[key] = spent + amount
-        return AUTO_EXECUTE, ["Within every autonomous bound."]
+# --------------------------------------------------------------------------- #
+# Scenarios: the tests a policy carries with it
+# --------------------------------------------------------------------------- #
+# A fixed clock, so scenarios never straddle midnight and replays are repeatable.
+SCENARIO_NOW = 1_700_000_000.0
 
-    def _check_campaign_pause(
-        self, identity: str, action: str, limits: dict[str, Any], p: dict[str, Any]
-    ) -> tuple[str, list[str]]:
-        confidence = _number(p.get("confidence_score"))
-        daily_spend = _number(p.get("campaign_daily_spend_usd"))
-        if confidence is None or not 0 <= confidence <= 1:
-            return DENY, ["confidence_score must be a number between 0 and 1."]
-        if daily_spend is None or daily_spend < 0:
-            return DENY, ["campaign_daily_spend_usd must be a non-negative number."]
 
-        reasons: list[str] = []
-        max_spend = _number(limits.get("max_campaign_daily_spend_usd"))
-        if max_spend is not None and daily_spend > max_spend:
-            reasons.append(
-                f"Campaign spends ${daily_spend:,.2f}/day; campaigns above ${max_spend:,.2f}/day need a human to pause."
-            )
-        min_conf = _number(limits.get("min_confidence"))
-        if min_conf is not None and confidence < min_conf:
-            reasons.append(f"Confidence {confidence:.2f} is below the required {min_conf:.2f}.")
-        if p.get("evidence_sql") in (None, "") and limits.get("require_evidence_sql", True):
-            reasons.append("No evidence SQL was attached, so the diagnosis cannot be audited.")
-        elif limits.get("require_certified_evidence", True):
-            reasons.extend(self._guards.violations(str(p.get("evidence_sql") or "")))
-        return (ESCALATE, reasons) if reasons else (AUTO_EXECUTE, ["Within every autonomous bound."])
+def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[str, Any]]:
+    """Run every action's ``example`` and ``scenarios``.
+
+    Each action must ship an ``example`` proposal that is auto-executed, at least
+    one scenario that escalates and one that is denied, and every bound it
+    declares must be tripped by some scenario. Results are compared against the
+    verdict *before* shadow mode, so switching ``mode`` never changes what passes.
+
+    Returns one dict per check: {action, name, ok, detail}.
+    """
+    probe = PolicyEngine(policy_dir, packs_dir)
+    results: list[dict[str, Any]] = []
+    described = probe.describe()
+    for action, problems in described["problems"].items():
+        results.extend({"action": action, "name": "policy is well formed", "ok": False, "detail": p} for p in problems)
+
+    for action, spec in described["actions"].items():
+        if action in described["problems"]:
+            continue
+        example = spec.get("example")
+        if not isinstance(example, dict):
+            results.append({"action": action, "name": "example", "ok": False,
+                            "detail": "No 'example' proposal. Every action needs one that is auto-executed."})
+            continue
+        role = str(spec["allowed_roles"][0])
+        cases = [{"name": "example: " + str(spec.get("description") or action), "expect": AUTO_EXECUTE}]
+        cases += [c for c in spec.get("scenarios") or [] if isinstance(c, dict)]
+        seen: set[str] = set()
+        tripped: set[str] = set()
+        for case in cases:
+            engine = PolicyEngine(policy_dir, packs_dir)   # fresh daily totals per scenario
+            params = {**example, **(case.get("change") or {})}
+            for gone in case.get("remove") or []:
+                params.pop(gone, None)
+            decision = None
+            for _ in range(int(case.get("repeat", 1))):
+                decision = engine.evaluate("scenario@example.com", str(case.get("role", role)), action, params, SCENARIO_NOW)
+            assert decision is not None
+            verdict, expect = decision.would_have, str(case.get("expect"))
+            fragment = str(case.get("reason") or "")
+            ok = verdict == expect and (not fragment or any(fragment in r for r in decision.reasons))
+            seen.add(verdict)
+            tripped.update(decision.tripped)
+            shadowed = decision.mode == "shadow" and verdict == AUTO_EXECUTE
+            detail = f"{verdict}: " + ("Within every autonomous bound (shadow mode sends it to a human)."
+                                       if shadowed else decision.reasons[0])
+            if not ok:
+                detail = f"expected {expect}" + (f" with a reason containing '{fragment}'" if fragment else "") + f", got {detail}"
+            results.append({"action": action, "name": str(case.get("name") or "unnamed scenario"), "ok": ok, "detail": detail})
+
+        for needed in (ESCALATE, DENY):
+            if needed not in seen:
+                results.append({"action": action, "name": f"coverage: a scenario that ends in {needed}", "ok": False,
+                                "detail": "No scenario shows this action being "
+                                          + ("escalated." if needed == ESCALATE else "denied.")})
+        declared = [_bound_id(i, b) for i, b in enumerate(spec.get("auto_execute") or [])]
+        declared += [k for k in ("daily_total", "daily_count") if spec.get(k)]
+        evidence = spec.get("evidence") or {}
+        declared += ["evidence required"] * bool(evidence.get("required", True))
+        for bound in declared:
+            if bound not in tripped:
+                results.append({"action": action, "name": f"coverage: {bound}", "ok": False,
+                                "detail": "No scenario trips this bound, so nothing shows it works."})
+    return results

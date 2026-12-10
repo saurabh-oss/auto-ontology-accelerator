@@ -37,6 +37,8 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Stale data | The warehouse ends on the day it was generated, so "trailing 14 days" KPIs drift as the calendar moves; two weeks later the drift check failed three KPIs | Fixed: the seed job regenerates a warehouse that no longer ends yesterday (same numbers, shifted) |
 | Agent | Upstream returns result rows as a list of JSON strings; the agent discarded them and saw no findings | Fixed |
 | Windows checkout | Git for Windows converts LF to CRLF by default. Upstream's images embed shell scripts, so a default clone builds images whose containers exit with `entrypoint.sh: No such file or directory` | Fixed: setup clones upstream with `core.autocrlf=false` and repairs an existing clone |
+| Actions | Each action was a hand-written Python function in the gateway, so a second workflow meant changing gateway code; thresholds had no tests of their own | Fixed: actions are declared in `policies/*.yaml` with scenarios, verified by `tools/policies.py` |
+| Approvals | Escalations were appended to a file that nothing read | Fixed at the gateway: a decision ledger with approver roles. See R9 for what remains |
 | Repository hygiene | No license, no `.gitignore` (so `.env` would have been committed), no tests | Fixed: Apache-2.0, NOTICE, ignore rules, gateway test suite, pack verifier |
 | Naming | Sample data and docs named a real company and used look-alike e-mail domains | Fixed: fictional company, reserved `.example` domains |
 
@@ -56,21 +58,34 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R5. Real cost budgets.** Budgets count calls. The model gate sees every model request and could attribute tokens per question, but does not yet. Token and warehouse-credit accounting need signals upstream does not expose per question today.
 
-**R6. Shared state.** Budgets, daily policy totals and identity caches are in process memory.
+**R6. Shared state.** Budgets, daily policy totals and identity caches are in process memory. The decision ledger is a JSON-lines file folded into the memory of one gateway process. A deployment with more than one gateway replica needs a shared store for all of these. Daily policy totals also reset when the gateway restarts, although the ledger that could rebuild them does not.
 
 **R7. Broader redaction.** Only e-mail patterns are masked at the gateway. Upstream's PII tags are not yet used to drive masking.
 
 **R7a. PII tagging quality on the default model.** With the model gate's token floor, upstream's classifier ran on 57 of 64 warehouse columns, and 7 fell back to manual review. It tagged all five genuinely personal columns (names and e-mail addresses), plus employee identifiers and HR dates (defensible), plus clear false positives such as budget caps, product-line codes and task statuses. It errs towards over-tagging, which is the safe direction, but tags need review before they drive masking.
 
-**R8. Hire-to-retire concierge.** The analytical side exists (`hr_gold`, the employee-experience pack). Mock action tools for HR and IT systems, a routing agent, and confirmation for high-stakes actions are not built.
+**R8. Hire-to-retire concierge.** The analytical side exists (`hr_gold`, the employee-experience pack), and one people-operations workflow is built: the onboarding unblocker, which proposes a ticket to the system that owns a backlog of overdue tasks. Its action is simulated. A routing agent, action tools for individual HR and IT systems, and actions that concern a named employee are not built.
 
-**R9. Approval workflow.** Escalations are appended to `var/agent/pending_approvals.jsonl`. Nothing consumes them.
+**R9. Approvals: built at the gateway, not yet connected to anything people use.** Escalations are recorded in the gateway's decision ledger. An approver with the right role rules on them through the gateway, and the agent then carries out what was approved. What is open:
+
+- *A live approval has not been run in this repository.* The gateway's rules are covered by its test suite, and the listing and resume steps ran against the live stack, but the approve step was last exercised only in tests.
+- *Approvers are registered accounts with API tokens*, used through `scripts/approve.ps1`. Mapping groups from an identity provider to approver roles, and letting an approver rule from a signed-in session or a chat or ticketing tool, is not built.
+- *No expiry or reminders.* An escalation waits for ever.
+- *One approver is enough.* There is no rule requiring two people for larger actions.
+
+**R9a. The scorecard has little history.** Shadow mode, the scorecard and replay work on the ledger, but the ledger here holds a handful of proposals from the sample runs. The claim that a record of rulings is good evidence for widening a limit is a design position; it has not been tested over weeks of real proposals.
+
+**R9b. Evidence is supplied by the agent.** The gateway checks the evidence SQL an agent attaches; it does not obtain that SQL itself. An honest agent sends the SQL its answer came from. Binding a proposal to an answer the gateway itself saw pass through would close this, and is not built.
+
+**R9d. A repeated proposal is not recognised.** Run the marketing agent twice in a day and the same $4,357 shift is proposed, allowed and "carried out" twice. This happened here. The daily total and daily count are what eventually stop it: the onboarding agent's second run of the day was sent to a human on the daily count. A declared rule such as "once per source and target per day", and an idempotency key on outcomes, are not built. Until they are, an agent on a schedule must keep its own record of what it has already proposed.
+
+**R9c. Actions are simulated.** Both sample workflows "carry out" an action by writing a line to a file. No system of record has been changed by this project.
 
 **R10. Observability.** Structured audit lines exist; OpenTelemetry traces and metrics do not.
 
 **R11. Non-Windows helper scripts.** The compose overlay and containers are platform-neutral; the convenience scripts are PowerShell only.
 
-**R12. Integration tests in CI.** The workflow runs the gateway tests and the pack drift check. Nothing in CI starts upstream, so the bootstrap, the MCP smoke test and the agent are only run by hand.
+**R12. Integration tests in CI.** CI runs the gateway and model-gate tests, the pack drift check, the policy scenarios and the workflow rehearsals. Nothing in CI starts upstream or the gateway as a service, so the bootstrap, the MCP smoke test, the command-line approval tool and the agents' live path are only run by hand.
 
 ## 4. Claims from the original research that still need checking
 

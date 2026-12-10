@@ -230,8 +230,9 @@
   /* ---------------- architecture panel ---------------- */
   const NODES = {
     person: ["Person in an MCP client", "Claude Code, Cursor or any MCP client. Signs in through Auto Ontology's own login; the gateway relays the OAuth discovery so the browser is sent to an address it can reach."],
-    agent: ["Unattended agent", "Uses an API token on the REST route, because upstream's MCP server only accepts interactive sign-in. Its token must be registered with the gateway, which binds it to a named, non-admin identity."],
-    gateway: ["Guardrail gateway", "The only way in for agents and MCP clients. It verifies identity with upstream, charges a per-identity budget, masks e-mail addresses in responses, evaluates action proposals and writes the audit log."],
+    agent: ["Workflow agent", "Asks questions, submits action proposals and reports outcomes. It uses an API token on the REST route, because upstream's MCP server only accepts interactive sign-in. Its token must be registered with the gateway, which binds it to a named, non-admin identity and a role."],
+    approver: ["Human approver", "A separate non-admin identity holding an approver role for an action. Sees the escalations it may rule on, with the reasons, and approves or rejects them through the gateway. The gateway refuses a ruling from anyone else, and from whoever made the proposal."],
+    gateway: ["Guardrail gateway", "The only way in for agents, approvers and MCP clients. It verifies identity with upstream, charges a per-identity budget, masks e-mail addresses in responses, decides action proposals, keeps the decision ledger and writes the audit log."],
     mcp: ["MCP server", "Upstream's read-only tool surface: ask_question, check_answerable, search_terms and six more. Upstream ships it but does not start it; the overlay does, and does not publish its port."],
     web: ["Web app + API", "Upstream's sign-in, roles and public API. It is also the OAuth authorization server MCP clients register with. The gateway allows a short list of read routes through."],
     backend: ["Answering agent", "Upstream's text-to-SQL agent. It retrieves terms, certified SQL attributes and join paths from the ontology, writes a query, validates it and returns the answer with its SQL."],
@@ -240,7 +241,7 @@
     models: ["Model endpoints", "NVIDIA's hosted catalog by default, or any OpenAI-compatible endpoint you point the gate at. Four roles: reasoning, non-reasoning, embedding and rerank."],
     store: ["Ontology store", "Postgres with pgvector. Holds the catalog, the compiled ontology, embeddings and user accounts. Upstream's own state, kept separate from the data it describes."],
     warehouse: ["Synthetic warehouse", "24,233 generated rows for a fictional company, in a separate database. Auto Ontology reaches it with a SELECT-only role, so the semantic layer can never write to the source."],
-    packs: ["KPI packs + policies", "Plain YAML in git. Packs define each KPI as complete SQL with a golden value and guard rules; the bootstrap registers them in the ontology. Policy files hold the thresholds for autonomous actions."],
+    packs: ["Packs, policies and contracts", "Plain YAML in git. Packs define each KPI as complete SQL with a golden value and guard rules; the bootstrap registers them in the ontology. Policy files declare each action, its limits and its scenarios. A workflow contract names the KPIs, actions, agent and approvers of one workflow, and its rehearsal."],
   };
   const panel = $("#arch-panel");
   if (panel) {
@@ -287,7 +288,7 @@
       verdict.dataset.decision = decision;
       $("#verdict-badge").textContent = decision;
       $("#verdict-sub").textContent = { AUTO_EXECUTE: "The agent may carry this out without a human.",
-        ESCALATE: "Queued for marketing-ops-approvers, with the reasons below.", DENY: "Not permitted at all. Nothing is queued." }[decision];
+        ESCALATE: "Waits in the decision ledger for marketing-ops-approvers, with the reasons below.", DENY: "Not permitted at all. Nothing waits for approval." }[decision];
       $("#verdict-reasons").innerHTML = reasons.map((r) => `<li>${esc(r)}</li>`).join("");
       const pct = Math.min(100, (amount / budget) * 100);
       const rows = [
@@ -308,9 +309,9 @@
       if (decision !== last) { verdict.classList.remove("bump"); void verdict.offsetWidth; verdict.classList.add("bump"); last = decision; }
     };
     const PRESETS = {
-      incident: { amount: 4357, budget: 180000, conf: 0.98, daily: 0, evidence: true, certified: true, pii: false },
-      overage: { amount: 29117, budget: 120000, conf: 0.99, daily: 4500, evidence: true, certified: true, pii: false },
-      drift: { amount: 4357, budget: 180000, conf: 0.98, daily: 0, evidence: true, certified: false, pii: false },
+      incident: { amount: 4357, budget: 191000, conf: 0.98, daily: 0, evidence: true, certified: true, pii: false },
+      overage: { amount: 29117, budget: 120000, conf: 0.99, daily: 4357, evidence: true, certified: true, pii: false },
+      drift: { amount: 4357, budget: 191000, conf: 0.98, daily: 0, evidence: true, certified: false, pii: false },
     };
     form.addEventListener("input", evaluate);
     form.addEventListener("click", (e) => {
@@ -327,7 +328,7 @@
   const out = $("#terminal-out");
   if (out) {
     const LINES = [
-      ["t-head", "=== Marketing diagnostic agent ==="],
+      ["t-head", "=== Campaign budget guard ==="],
       ["t-dim", "identity: marketing.agent@example.com   evidence: ontology"],
       ["", ""],
       ["t-head", "[Tier 1] diagnosing"],
@@ -346,7 +347,7 @@
       ["t-dim", "      - Shift $29,117.01 exceeds the autonomous cap of $5,000.00."],
       ["t-dim", "      - Shift is 24.3% of the source budget; the autonomous limit is 10%."],
       ["t-dim", "      - Would bring today's autonomous total to $33,474.06; the daily limit is $15,000.00."],
-      ["t-warn", "    -> [Tier 3] queued for marketing-ops-approvers"],
+      ["t-warn", "    -> [Tier 3] waiting for marketing-ops-approvers in the decision ledger"],
     ];
     const html = (n) => LINES.slice(0, n).map(([cls, text]) => (cls ? `<span class="${cls}">${esc(text)}</span>` : esc(text))).join("\n");
     let run = 0;
@@ -442,9 +443,9 @@
       { tab: "+ NVIDIA Auto Ontology", gains: ["Knows that fct_crm_conv is a “Conversion Event” and what each column means", "Follows verified join paths between tables", "Reuses formulas an expert has certified", "Returns the SQL and steps with every answer"],
         risks: ["A certified formula is only as good as its last review", "The model may still reword a formula and lose a rule", "Anyone with access can ask anything, as often as they like", "Nothing stands between an answer and an action taken on it"],
         example: "With the ontology in place the agent found the right tables every time. Once, it rewrote the certified formula and dropped the “signed deals only” rule: 5.53 instead of 4.05." },
-      { tab: "+ this project", gains: ["Every KPI definition is tested against a known-correct value", "SQL that drops a certified rule is caught before it drives an action", "Every caller is verified, budgeted and written to an audit log", "Actions are approved by written policy, not by the model", "A realistic practice warehouse, so none of this is learnt on real data"],
-        risks: ["Every query still runs as one shared read-only role, so data access is not yet per person", "A reworded time window is not caught yet; only dropped filters are", "Budgets count calls, not cost", "This is a proof of concept: see “Honest status” below"],
-        example: "The same reworded formula now escalates to a human, naming the missing rule. The agent's two proposals: one auto-approved at $4,357, one escalated at $29,117." },
+      { tab: "+ this project", gains: ["Every KPI definition is tested against a known-correct value", "SQL that drops a certified rule is caught before it drives an action", "Every caller is verified, budgeted and written to an audit log", "Actions are decided by limits the owner wrote and tested, not by the model", "Exceptions wait for a named approver, and a new action is watched in shadow mode first", "A realistic practice warehouse, so none of this is learnt on real data"],
+        risks: ["Every query still runs as one shared read-only role, so data access is not yet per person", "A reworded time window is not caught yet; only dropped filters are", "Actions are simulated, and a repeated proposal is not recognised yet", "This is a proof of concept: see “Honest status” below"],
+        example: "The same reworded formula now escalates to a human, naming the missing rule. The agent's two proposals: one auto-approved at $4,357, one escalated at $29,117 and held in the ledger for an approver." },
     ];
     const tabs = $(".ladder-tabs", ladder);
     tabs.innerHTML = LEVELS.map((l, i) => `<button type="button" role="tab" data-i="${i}" aria-selected="${i === 0}"><small>Level ${i + 1}</small>${l.tab}</button>`).join("");
@@ -465,6 +466,84 @@
       const advance = (i) => { if (auto === -1 || i > 2) return; show(i); auto = setTimeout(() => advance(i + 1), 3800); };
       auto = setTimeout(() => advance(1), 3200);
     }, { threshold: 0.5 });
+  }
+
+  /* ---------------- workflow contract (excerpts of the real files, shortened) ---------------- */
+  const yaml = (text) => text.split("\n").map((line) => {
+    const cut = line.search(/(^|\s)#/);
+    const code = cut < 0 ? line : line.slice(0, cut), comment = cut < 0 ? "" : line.slice(cut);
+    return esc(code).replace(/^(\s*(?:- )?)([\w .]+)(:)/, '$1<span class="k">$2</span>$3').replace(/\[\[g:([\s\S]*?)\]\]/g, '<span class="hl">$1</span>') +
+      (comment ? `<span class="c">${esc(comment)}</span>` : "");
+  }).join("\n");
+  const contract = $("#contract");
+  if (contract) {
+    const PARTS = [
+      { tab: "Meaning", file: "semantic-packs/employee_experience.yaml", title: "What do the numbers mean?",
+        text: "The KPI the decision rests on, as complete SQL with the rows it must return on the practice warehouse, plus a guard: any SQL that reads this table must apply these filters. The gateway holds an agent's evidence to the same guard.",
+        check: "scripts/verify_packs.ps1", owner: "The data team, with the business owner",
+        code: "guards:\n  - table: hr_gold.fct_onb_task\n    rule: Overdue means PENDING and past its due date.\n    require:\n      - [[g:\"task_stat_cd = 'PENDING'\"]]\n      - [[g:\"due_dt < CURRENT_DATE\"]]\n\nmetrics:\n  - name: Onboarding Backlog by System\n    sql: |\n      SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks, ...\n      FROM hr_gold.fct_onb_task t JOIN hr_gold.dim_emp_mstr e ...\n      WHERE e.emp_stat_cd = 'ACTIVE'\n        AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE\n      GROUP BY t.sys_src_cd\n    golden_rows:\n      - {sys_src_cd: IDP, overdue_tasks: 11, ...}\n      - {sys_src_cd: ITSM, overdue_tasks: 5, ...}" },
+      { tab: "Authority", file: "policies/people_actions.yaml", title: "What may the agent do alone?",
+        text: "The action is declared, not coded: its fields, the limits inside which it runs unattended, who may approve an exception, and its mode. It also carries eight scenarios. A limit that no scenario trips fails the build.",
+        check: "scripts/verify_policies.ps1", owner: "The business function (here, people operations)",
+        code: "onboarding_queue_escalation:\n  allowed_roles: [people_ops_agent]\n  approver_roles: [people_ops_approver]\n  mode: [[g:shadow]]                 # decide, but send everything to a person\n  auto_execute:\n    - field: overdue_tasks\n      max: 5                     # more is a backlog, not a slip\n    - field: confidence_score\n      min: 0.95\n    - field: names_individuals\n      equals: false\n  daily_count: {max: 3}\n  evidence: {required: true, certified: true}\n  scenarios:\n    - name: a backlog too large to be a slip goes to a human\n      change: {overdue_tasks: 11, new_hires_affected: 11}\n      expect: ESCALATE" },
+      { tab: "Identity", file: "workflows/onboarding_unblocker.yaml", title: "Who proposes, and who may approve?",
+        text: "The bootstrap creates a separate non-admin account for each identity and registers it with the gateway under its role. The verifier refuses a contract in which the proposer could approve its own proposal, or nobody could.",
+        check: "scripts/verify_workflows.ps1", owner: "The platform team",
+        code: "name: onboarding_unblocker\nowner: people-operations\ndecision: Which systems are holding up new hires, and which\n  backlogs need their owner's attention?\n\nagent:\n  identity: onboarding.agent@example.com\n  role: people_ops_agent\n  module: agents/onboarding_unblocker_agent.py\n\napprovers:\n  - identity: people.approver@example.com\n    role: people_ops_approver\n\nreads:\n  pack: semantic-packs/employee_experience.yaml\n  metrics: [Onboarding Backlog by System]\n\nactions: [onboarding_queue_escalation]" },
+      { tab: "Rehearsal", file: "workflows/onboarding_unblocker.yaml", title: "Does it all work together?",
+        text: "On the practice warehouse, where the backlog is planted, the agent's own logic must propose exactly these actions and the gateway's own policy engine must decide each as stated. Evidence is the certified SQL, so no model is involved and it runs in CI.",
+        check: "scripts/verify_workflows.ps1", owner: "The workflow team",
+        code: "rehearsal:\n  - name: the identity system's backlog is too large to be a slip\n    action: onboarding_queue_escalation\n    match: {system: IDP, overdue_tasks: 11}\n    expect: [[g:ESCALATE]]\n    reason: a backlog, not a slip\n  - name: the IT service desk's handful is within bounds\n    action: onboarding_queue_escalation\n    match: {system: ITSM, overdue_tasks: 5}\n    expect: [[g:AUTO_EXECUTE]]\n\n# output of the verifier\n#   ok  contract, pack, policy and identities agree\n#   ok  rehearsal: the identity system's backlog is too large to be a slip\n#         ESCALATE: 11 overdue tasks in one system is a backlog,\n#         not a slip; the autonomous limit is 5." },
+    ];
+    const tabs = $(".contract-tabs", contract);
+    tabs.innerHTML = PARTS.map((part, i) => `<button role="tab" type="button" aria-selected="${i === 0}" data-i="${i}">${part.tab}</button>`).join("");
+    const show = (i) => {
+      const part = PARTS[i];
+      $$("button", tabs).forEach((b) => b.setAttribute("aria-selected", +b.dataset.i === i));
+      $("#contract-code").innerHTML = yaml(part.code);
+      $("#contract-file").textContent = part.file;
+      $("#contract-title").textContent = part.title;
+      $("#contract-text").textContent = part.text;
+      $("#contract-check").textContent = part.check;
+      $("#contract-owner").textContent = part.owner;
+      const note = $(".contract-note", contract);
+      note.style.animation = "none"; void note.offsetWidth; note.style.animation = "";
+    };
+    tabs.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) show(+b.dataset.i); });
+    show(0);
+  }
+
+  /* ---------------- earning autonomy (recorded proposals and a recorded replay) ---------------- */
+  const earn = $("#earn");
+  if (earn) {
+    const SHADOW = "Policy would have allowed it. In shadow mode a person decides anyway.";
+    const ROWS = [
+      { sys: "IDP", name: "identity system", tasks: 11, oldest: 113,
+        live: ["ESCALATE", "11 overdue tasks in one system is a backlog, not a slip; the autonomous limit is 5."],
+        candidate: ["AUTO_EXECUTE", "Now inside the limit of 12. No approver has ruled on this one yet, so the record has no evidence for the change."], changed: true },
+      { sys: "ITSM", name: "IT service desk", tasks: 5, oldest: 103, live: ["SHADOW", SHADOW], candidate: ["AUTO_EXECUTE", "Decided the same as before."] },
+      { sys: "LMS", name: "learning system", tasks: 4, oldest: 119, live: ["SHADOW", SHADOW], candidate: ["AUTO_EXECUTE", "Decided the same as before."] },
+      { sys: "HRIS", name: "HR system", tasks: 2, oldest: 111, live: ["SHADOW", SHADOW],
+        candidate: ["ESCALATE", "Would be autonomous ticket 4 today; the daily limit is 3."], changed: true },
+    ];
+    const SUMS = {
+      live: "Scorecard: 4 proposed, 0 ran unattended, 4 sent to a person. Policy would have let 3 of them run. Once approvers rule, the share they approve is the case for switching this action to enforce.",
+      candidate: "Replay of the same 4 proposals: 2 decided the same, 1 would newly run unattended, 1 would newly go to a person, because releasing the first uses up the daily count. The live policy is untouched.",
+    };
+    const LABEL = { ESCALATE: "ESCALATE", AUTO_EXECUTE: "AUTO_EXECUTE", SHADOW: "ESCALATE · shadow" };
+    const show = (mode) => {
+      $$("button", earn).forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+      $("#earn-rows").innerHTML = ROWS.map((r, i) => {
+        const [verdict, note] = r[mode];
+        return `<li class="${mode === "candidate" && r.changed ? "changed" : ""}" data-verdict="${verdict}" style="--i:${i}">` +
+          `<div class="earn-what"><b>${r.sys}</b><span>${r.name}</span></div>` +
+          `<div class="earn-count"><b>${r.tasks}</b><span>overdue, oldest ${r.oldest} days</span></div>` +
+          `<div class="earn-verdict"><em>${LABEL[verdict]}</em><span>${esc(note)}</span></div></li>`;
+      }).join("");
+      $("#earn-sum").textContent = SUMS[mode];
+    };
+    earn.addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) show(b.dataset.mode); });
+    show("live");
   }
 
   /* ---------------- copy buttons ---------------- */

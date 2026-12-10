@@ -1,0 +1,91 @@
+# What a people-operations agent may do, and how much of it without a human.
+#
+# See marketing_actions.yaml for how an action is declared and evaluated.
+#
+# This action is new, so it runs in shadow mode: the gateway decides as usual,
+# sends every proposal to a human, and records what it would have let through.
+# scripts/autonomy.ps1 shows how often the approvers agreed. Change `mode` to
+# `enforce` when that record justifies it.
+#
+# These values are illustrative defaults for the demo, not recommendations.
+version: 2
+
+actions:
+  onboarding_queue_escalation:
+    description: Raise a priority ticket in the system that owns a backlog of overdue onboarding tasks.
+    allowed_roles: [people_ops_agent]
+    approver_roles: [people_ops_approver]
+    escalate_to: people-ops-approvers
+    mode: shadow
+    fields:
+      system: {type: string}                      # HRIS, ITSM, IDP or LMS
+      overdue_tasks: {type: number, min_exclusive: 0}
+      new_hires_affected: {type: number, min_exclusive: 0}
+      oldest_days_overdue: {type: number, min: 0}
+      confidence_score: {type: number, min: 0, max: 1}
+      rationale: {type: string}
+      names_individuals: {type: boolean, optional: true}
+    deny_if:
+      - not_above: [new_hires_affected, overdue_tasks]
+        message: "new_hires_affected cannot exceed overdue_tasks: each overdue task belongs to one new hire."
+    auto_execute:
+      - field: overdue_tasks                      # a handful is a slip; more is a systemic problem for the system's owner
+        max: 5
+        message: "{value:g} overdue tasks in one system is a backlog, not a slip; the autonomous limit is {limit:g}."
+      - field: confidence_score
+        min: 0.95
+        message: "Confidence {value:.2f} is below the required {limit:.2f}."
+      - field: names_individuals
+        equals: false
+        message: "The ticket would name individual employees."
+    daily_count:                                  # per agent identity, per UTC day
+      max: 3
+      message: "Would be autonomous ticket {value:g} today; the daily limit is {limit:g}."
+    evidence: {required: true, certified: true}
+
+    example:
+      system: ITSM
+      overdue_tasks: 5
+      new_hires_affected: 5
+      oldest_days_overdue: 103
+      confidence_score: 0.99
+      rationale: Five onboarding tasks owned by ITSM are past their due date.
+      evidence_sql: >-
+        SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks FROM hr_gold.fct_onb_task t
+        JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
+        WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE
+        GROUP BY t.sys_src_cd
+    scenarios:
+      - name: a backlog too large to be a slip goes to a human
+        change: {overdue_tasks: 11, new_hires_affected: 11}
+        expect: ESCALATE
+        reason: a backlog, not a slip
+      - name: a count the agent is not sure of goes to a human
+        change: {confidence_score: 0.80}
+        expect: ESCALATE
+        reason: below the required
+      - name: a ticket that names employees goes to a human
+        change: {names_individuals: true}
+        expect: ESCALATE
+        reason: name individual employees
+      - name: the fourth ticket of the day goes to a human
+        repeat: 4
+        expect: ESCALATE
+        reason: daily limit
+      - name: a proposal with no evidence goes to a human
+        remove: [evidence_sql]
+        expect: ESCALATE
+        reason: cannot be audited
+      - name: evidence that counts tasks which are not yet due goes to a human
+        change:
+          evidence_sql: >-
+            SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks FROM hr_gold.fct_onb_task t
+            WHERE t.task_stat_cd = 'PENDING' GROUP BY t.sys_src_cd
+        expect: ESCALATE
+        reason: due_dt < CURRENT_DATE
+      - name: more new hires than tasks is refused
+        change: {new_hires_affected: 9}
+        expect: DENY
+      - name: the marketing agent may not propose it
+        role: marketing_agent
+        expect: DENY

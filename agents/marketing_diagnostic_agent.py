@@ -1,44 +1,25 @@
-"""Marketing diagnostic agent: tiered autonomy on top of the guardrail gateway.
+"""Campaign budget guard: the marketing diagnostic agent.
 
-  Tier 1  diagnose   read-only. Finds campaigns whose ROAS collapsed and campaigns
-                     over their budget cap, with the SQL behind every number.
-  Tier 2  act        proposes budget moves. Each proposal goes to the gateway's
-                     policy engine; only AUTO_EXECUTE decisions are carried out.
-  Tier 3  escalate   everything else is queued for a human with the reasons.
+Finds campaigns whose return on ad spend collapsed while their spend rose, and
+campaigns over their budget cap, and proposes a budget move for each. The
+gateway decides, from policies/marketing_actions.yaml, whether a move runs
+unattended or waits for a human.
 
-The agent holds no thresholds and makes no approval decisions itself: the
-gateway decides, from policies/marketing_actions.yaml. "Carrying out" an action
-here appends to var/agent/executed_actions.jsonl - a stand-in for an ad-platform
-API, so the demo cannot move real money.
+Contract: workflows/marketing_budget_guard.yaml.  Shared loop: runtime.py.
 
-Evidence comes from one of two places:
-
-  --evidence ontology        (default) asks Auto Ontology through the gateway,
-                             as the agent's own non-admin identity. Needs a
-                             compiled ontology, i.e. an NVIDIA key.
-  --evidence certified-sql   runs the certified SQL from semantic-packs/ directly
-                             with the warehouse's read-only role. No model, no
-                             key: for demonstrating the policy tiers offline.
-
-Run:  .\\scripts\\run_agent.ps1 [-Evidence certified-sql]
+Run:  .\\scripts\\run_agent.ps1 [-Evidence certified-sql] [-Resume]
 """
 
 from __future__ import annotations
 
-import argparse
-import json
-import os
 import sys
-import time
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-import httpx
+import runtime
+from runtime import Evidence, number
 
-ROOT = Path(__file__).resolve().parents[1]
-GATEWAY = os.environ.get("AOA_GATEWAY_URL", "http://localhost:8080").rstrip("/")
-OUT_DIR = ROOT / "var" / "agent"
+WORKFLOW = "marketing_budget_guard"
+EXECUTION = "simulated ad-platform call"
 
 # Each finding the agent acts on is backed by one question with a fixed result
 # shape. If the answer does not come back in that shape, the agent does not act.
@@ -84,139 +65,24 @@ ORDER BY m.cmpgn_id
 """
 
 
-@dataclass
-class Evidence:
-    rows: list[dict[str, Any]]
-    sql: str
-
-
-class EvidenceError(RuntimeError):
-    """Evidence could not be obtained in a usable form. The agent must not act."""
-
-
-def normalise_rows(raw: Any) -> list[dict[str, Any]]:
-    """Rows as upstream returns them, as a list of dicts with lower-case keys.
-
-    Upstream sends `sql_response_from_db` as a list holding one JSON-encoded
-    string per result set (e.g. ["[{...}, {...}]"]), not as a list of objects.
-    A plain JSON string or a list of objects is accepted too.
-    """
-    if isinstance(raw, str):
-        raw = json.loads(raw) if raw.strip() else []
-    rows: list[dict[str, Any]] = []
-    for item in raw or []:
-        if isinstance(item, str):
-            decoded = json.loads(item) if item.strip() else []
-            rows.extend(decoded if isinstance(decoded, list) else [decoded])
-        else:
-            rows.append(item)
-    return [{str(k).lower(): v for k, v in row.items()} for row in rows if isinstance(row, dict)]
-
-
-def load_agent_credentials() -> tuple[str, str]:
-    token = os.environ.get("AOA_AGENT_API_TOKEN", "")
-    email = os.environ.get("AOA_AGENT_USER_EMAIL", "")
-    secrets_file = ROOT / "var" / "secrets" / "agent.json"
-    if not token and secrets_file.exists():
-        saved = json.loads(secrets_file.read_text(encoding="utf-8"))
-        token, email = saved.get("token", ""), saved.get("email", email)
-    if not token or not email:
-        raise SystemExit("No agent credentials. Run .\\scripts\\bootstrap.ps1 first.")
-    return email, token
-
-
-class Gateway:
-    """Every call carries the agent's own token and declares the identity it acts as."""
-
-    def __init__(self, email: str, token: str) -> None:
-        self.email = email
-        self._http = httpx.Client(
-            base_url=GATEWAY, timeout=httpx.Timeout(900.0, connect=10.0),
-            headers={"x-api-key": token, "x-auto-ontology-user-id": email},
-        )
-
-    def get(self, path: str) -> httpx.Response:
-        return self._http.get(path)
-
-    def ask(self, question: str) -> Evidence:
-        answer: dict[str, Any] | None = None
-        with self._http.stream("POST", "/api/chat/completions", json={"question": question}) as response:
-            if response.status_code != 200:
-                response.read()
-                raise EvidenceError(f"gateway answered HTTP {response.status_code}: {response.text[:200]}")
-            for line in response.iter_lines():
-                if not line.startswith("data:"):
-                    continue
-                payload = line.removeprefix("data:").strip()
-                if payload == "[DONE]":
-                    break
-                event = json.loads(payload)
-                if event.get("type") == "error":
-                    raise EvidenceError(f"Auto Ontology could not answer: {event.get('message')}")
-                if event.get("type") == "result":
-                    answer = event.get("answer") or {}
-        if not answer or not answer.get("sql_code"):
-            raise EvidenceError("Auto Ontology returned no SQL for the question (is the ontology compiled?)")
-        return Evidence(normalise_rows(answer.get("sql_response_from_db")), str(answer["sql_code"]))
-
-    def evaluate(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._http.post("/policy/evaluate", json={"action": action, "params": params})
-        if response.status_code != 200:
-            raise SystemExit(f"Policy evaluation failed: HTTP {response.status_code} {response.text[:300]}")
-        return response.json()
-
-
-def ask_with_retry(gateway: "Gateway", question: str, attempts: int = 2) -> Evidence:
-    """Ask once more if an answer comes back without SQL.
-
-    The answering agent is a model and is not deterministic: the same question
-    occasionally ends without a query. One retry; past that the agent stops
-    rather than act on a guess. Each attempt counts against the gateway budget.
-    """
-    for attempt in range(1, attempts + 1):
-        try:
-            return gateway.ask(question)
-        except EvidenceError as err:
-            if attempt == attempts or "no SQL" not in str(err):
-                raise
-            print(f"  (no SQL in the answer; asking again, attempt {attempt + 1}/{attempts})")
-    raise AssertionError("unreachable")
-
-
-def certified_sql_evidence() -> dict[str, Evidence]:
-    """Run the certified SQL directly. Offline mode only; see the module docstring."""
-    import psycopg
-    import yaml
-
-    pack = yaml.safe_load((ROOT / "semantic-packs" / "marketing_kpis.yaml").read_text(encoding="utf-8"))
-    by_name = {m["name"]: m["sql"] for m in pack["metrics"]}
-    statements = {
-        "roas_collapse": by_name["Inefficient Spend Ramp"],
-        "over_budget": by_name["Budget Utilization"],
+def certified_statements() -> dict[str, str]:
+    return {
+        "roas_collapse": runtime.pack_sql("marketing_kpis.yaml", "Inefficient Spend Ramp"),
+        "over_budget": runtime.pack_sql("marketing_kpis.yaml", "Budget Utilization"),
         "campaign_summary": CAMPAIGN_SUMMARY_SQL,
     }
-    out: dict[str, Evidence] = {}
-    with psycopg.connect(
-        host=os.environ.get("PGHOST", "postgres"), port=int(os.environ.get("PGPORT", "5432")),
-        dbname=os.environ.get("AOA_DW_DATABASE", "enterprise_dw"),
-        user=os.environ.get("AOA_DW_READER_USER", "aoa_reader"), password=os.environ["AOA_DW_READER_PASSWORD"],
-    ) as conn, conn.cursor() as cur:
-        for key, sql in statements.items():
-            cur.execute(sql)
-            columns = [c.name for c in cur.description]
-            out[key] = Evidence([dict(zip(columns, row)) for row in cur.fetchall()], " ".join(sql.split()))
-    return out
 
 
-def require_shape(key: str, evidence: Evidence) -> Evidence:
-    missing = REQUIRED_COLUMNS[key] - set(evidence.rows[0]) if evidence.rows else set()
-    if missing:
-        raise EvidenceError(f"'{key}' answer is missing column(s) {sorted(missing)}; refusing to act on it")
-    return evidence
+def findings(ev: dict[str, Evidence]) -> list[str]:
+    lines = [f"{r['cmpgn_id']} ROAS collapsed  {number(r['roas_prior']):.2f} -> {number(r['roas_recent']):.2f}"
+             for r in ev["roas_collapse"].rows]
+    lines += [f"{r['cmpgn_id']} is over its budget cap ({number(r['budget_utilization_pct']):.1f}% used)"
+              for r in ev["over_budget"].rows]
+    return lines
 
 
-def number(value: Any) -> float:
-    return float(value) if value is not None else 0.0
+def headline(action: str, params: dict[str, Any]) -> str:
+    return f"{action}: ${number(params['shift_amount_usd']):,.2f}  {params['source_campaign']} -> {params['target_campaign']}"
 
 
 def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]:
@@ -269,69 +135,5 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
     return proposals
 
 
-def record(filename: str, entry: dict[str, Any]) -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with (OUT_DIR / filename).open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **entry}, default=str) + "\n")
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Tiered-autonomy marketing diagnostic agent")
-    parser.add_argument("--evidence", choices=["ontology", "certified-sql"], default="ontology")
-    args = parser.parse_args()
-
-    email, token = load_agent_credentials()
-    gateway = Gateway(email, token)
-    print("=== Marketing diagnostic agent ===")
-    print(f"identity: {email}   gateway: {GATEWAY}   evidence: {args.evidence}\n")
-
-    usage = gateway.get("/usage")
-    if usage.status_code != 200:
-        raise SystemExit(f"Gateway refused the agent identity: HTTP {usage.status_code} {usage.text[:300]}")
-
-    # ---- Tier 1: diagnose (read-only) ----------------------------------------
-    print("[Tier 1] diagnosing")
-    try:
-        if args.evidence == "ontology":
-            evidence = {key: require_shape(key, ask_with_retry(gateway, q)) for key, q in QUESTIONS.items()}
-        else:
-            evidence = {key: require_shape(key, e) for key, e in certified_sql_evidence().items()}
-    except EvidenceError as err:
-        print(f"  no usable evidence: {err}")
-        print("  Stopping without proposing any action. (Offline demo: --evidence certified-sql)")
-        return 2
-
-    for row in evidence["roas_collapse"].rows:
-        print(f"  finding: {row['cmpgn_id']} ROAS collapsed  {number(row['roas_prior']):.2f} -> {number(row['roas_recent']):.2f}")
-    for row in evidence["over_budget"].rows:
-        print(f"  finding: {row['cmpgn_id']} is over its budget cap ({number(row['budget_utilization_pct']):.1f}% used)")
-
-    # ---- Tier 2 / 3: propose, let policy decide ---------------------------------
-    proposals = build_proposals(evidence)
-    if not proposals:
-        print("\nNo findings that warrant an action.")
-        return 0
-    print(f"\n[Tier 2] {len(proposals)} proposal(s) submitted to the gateway policy engine")
-    for action, params in proposals:
-        decision = gateway.evaluate(action, params)
-        print(f"\n  {action}: ${params['shift_amount_usd']:,.2f}  {params['source_campaign']} -> {params['target_campaign']}")
-        print(f"    rationale: {params['rationale']}")
-        print(f"    decision:  {decision['decision']}  (id {decision['decision_id']}, policy {decision['policy_version']})")
-        for reason in decision["reasons"]:
-            print(f"      - {reason}")
-        entry = {"decision": decision, "action": action, "params": params, "proposed_by": email}
-        if decision["decision"] == "AUTO_EXECUTE":
-            record("executed_actions.jsonl", entry)
-            print("    -> executed (simulated ad-platform call; see var/agent/executed_actions.jsonl)")
-        elif decision["decision"] == "ESCALATE":
-            record("pending_approvals.jsonl", entry)
-            print(f"    -> [Tier 3] queued for {decision.get('escalate_to')} (var/agent/pending_approvals.jsonl)")
-        else:
-            print("    -> denied; nothing done")
-
-    print(f"\nbudget used this window: {gateway.get('/usage').json()}")
-    return 0
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(runtime.main(sys.modules[__name__]))

@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py guardrails.py policy.py ./
+COPY app.py guardrails.py policy.py ledger.py ./
 
 # Unprivileged: the gateway needs no write access beyond its audit directory.
 RUN useradd --system --uid 10001 --home /app aoa \

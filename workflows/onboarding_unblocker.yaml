@@ -1,0 +1,43 @@
+# Workflow contract. See marketing_budget_guard.yaml for what each part means.
+#
+# This workflow is new: its one action is in shadow mode in
+# policies/people_actions.yaml, so every proposal goes to a human while the
+# ledger records what policy would have let through.
+name: onboarding_unblocker
+title: Onboarding unblocker
+owner: people-operations
+decision: Which systems are holding up new hires, and which backlogs need their owner's attention?
+
+agent:
+  identity: onboarding.agent@example.com
+  role: people_ops_agent
+  module: agents/onboarding_unblocker_agent.py
+
+approvers:
+  - identity: people.approver@example.com
+    role: people_ops_approver
+
+reads:
+  pack: semantic-packs/employee_experience.yaml
+  metrics: [Onboarding Backlog by System]
+
+actions: [onboarding_queue_escalation]
+
+rehearsal:
+  - name: the identity system's backlog is too large to be a slip
+    action: onboarding_queue_escalation
+    match: {system: IDP, overdue_tasks: 11}
+    expect: ESCALATE
+    reason: a backlog, not a slip
+  - name: the IT service desk's handful of overdue tasks is within bounds
+    action: onboarding_queue_escalation
+    match: {system: ITSM, overdue_tasks: 5}
+    expect: AUTO_EXECUTE
+  - name: the learning system's handful of overdue tasks is within bounds
+    action: onboarding_queue_escalation
+    match: {system: LMS, overdue_tasks: 4}
+    expect: AUTO_EXECUTE
+  - name: the HR system's two overdue tasks are within bounds
+    action: onboarding_queue_escalation
+    match: {system: HRIS, overdue_tasks: 2}
+    expect: AUTO_EXECUTE

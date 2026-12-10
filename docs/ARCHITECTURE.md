@@ -10,13 +10,16 @@ This document has two parts. [Part 1](#part-1-what-this-repository-runs) describ
 flowchart TB
   subgraph clients["Callers"]
     human["Person in an MCP client<br/>(Claude Code, Cursor, Claude Desktop)"]
-    agent["Headless agent<br/>(agents/marketing_diagnostic_agent.py)"]
+    agent["Workflow agent<br/>(agents/*.py on agents/runtime.py)"]
+    approver["Human approver<br/>(scripts/approve.ps1)"]
     browser["Analyst / admin in a browser"]
   end
 
   subgraph accel["Accelerator (this repository)"]
-    gw["Guardrail gateway<br/>identity · budget · surface · redaction · policy · audit"]
-    pol[("policies/*.yaml")]
+    gw["Guardrail gateway<br/>identity · budget · surface · redaction · policy · ledger · audit"]
+    pol[("policies/*.yaml<br/>declared actions + scenarios")]
+    wf[("workflows/*.yaml<br/>contracts")]
+    led[("Decision ledger<br/>var/audit/decisions.jsonl")]
     packs[("semantic-packs/*.yaml<br/>certified KPI SQL + goldens")]
     seed["aoa-seed job"]
   end
@@ -38,6 +41,9 @@ flowchart TB
 
   human -- "MCP + OAuth sign-in" --> gw
   agent -- "REST + API token" --> gw
+  approver -- "REST + API token" --> gw
+  gw --> led
+  wf -. "identities, rehearsal" .-> agent
   browser --> fe
   gw -- "MCP" --> mcp
   gw -- "allow-listed read routes" --> fe
@@ -51,6 +57,7 @@ flowchart TB
   ing -- "SELECT only (aoa_reader)" --> dw
   seed -- "creates" --> dw
   packs -. "registered as SQL attributes by bootstrap" .-> fe
+  packs -. "guard rules" .-> gw
   be --> gate
   ing --> gate
   gate --> nim
@@ -65,7 +72,7 @@ The identity that matters is the one upstream Auto Ontology has verified, never 
 | Caller | Credential | How the gateway establishes identity |
 | --- | --- | --- |
 | Person in an MCP client | OAuth token from signing in to Auto Ontology | Asks Auto Ontology's UserInfo endpoint on each new token (cached 60 s) |
-| Headless agent | Auto Ontology API token | Token fingerprint must be in the gateway's agent registry, which binds it to a named identity and policy role; token liveness is checked upstream |
+| Headless agent, or an approver using the command-line tool | Auto Ontology API token | Token fingerprint must be in the gateway's agent registry, which binds it to a named identity and policy role; token liveness is checked upstream |
 
 On top of the credential, every request must carry `x-auto-ontology-user-id`, and its value must equal the verified identity. The header is treated as a declaration to be checked, not as proof:
 
@@ -84,29 +91,49 @@ Why API tokens need a registry: upstream resolves an API token to its owner's fu
 
 **Headless (REST).** The MCP server only accepts interactive sign-in, so unattended agents use the same question endpoint the web UI uses, `POST /api/chat/completions`, through the gateway. The REST surface is an allow-list of read operations; anything else is `403 route_not_exposed`.
 
-**Acting.** An agent never executes an action on its own authority:
+**Acting.** An agent never executes an action on its own authority. It proposes; the gateway decides, records the proposal in the decision ledger, and later records who ruled and what happened:
 
 ```mermaid
 sequenceDiagram
   participant A as Agent
-  participant G as Gateway
+  participant G as Gateway (policy + ledger)
   participant O as Auto Ontology
   participant H as Human approver
   A->>G: question (as the agent's own identity)
   G->>O: forwarded if identity + budget pass
   O-->>A: answer, SQL, rows (PII masked)
   A->>G: POST /policy/evaluate {action, params, evidence_sql}
-  Note over G: deterministic rules from policies/*.yaml
-  alt inside every bound
+  Note over G: declared limits from policies/*.yaml<br/>evidence SQL checked against pack guards<br/>proposal written to the ledger
+  alt inside every limit, mode enforce
     G-->>A: AUTO_EXECUTE (decision id, policy hash)
     A->>A: carry out action (simulated here)
-  else outside a bound
+    A->>G: POST /decisions/{id}/outcome
+  else outside a limit, or mode shadow
     G-->>A: ESCALATE (reasons, approver group)
-    A->>H: queue for approval
+    H->>G: POST /decisions/{id}/resolve (approve / reject)
+    A->>G: GET /decisions?status=approved
+    A->>A: carry out approved actions
+    A->>G: POST /decisions/{id}/outcome
   else not permitted
     G-->>A: DENY
   end
 ```
+
+The ledger's rules: only a holder of one of the action's `approver_roles` may rule; nobody rules on their own proposal; a decision is ruled on once; only the proposer reports an outcome, and only for a decision that was auto-executed or approved. A caller can read its own proposals and those it may approve.
+
+### The decision layer
+
+Three files describe a workflow, and three verifiers keep them honest. None of the verifiers uses a model, so all three run in CI.
+
+| File | Declares | Verifier | What a failure means |
+| --- | --- | --- | --- |
+| `semantic-packs/*.yaml` | Each KPI as complete SQL, its golden value, tempting wrong queries, and `guards` (filters that must always apply to a table) | `tools/packs.py` | A definition, or the data, has drifted |
+| `policies/*.yaml` | Each action: fields, limits, mode, approver roles, an example and scenarios | `tools/policies.py` | A scenario gets a different decision, or a limit is never exercised |
+| `workflows/*.yaml` | One workflow: its agent and approver identities, the KPIs it reads, the actions it proposes, and its rehearsal | `tools/workflows.py` | The parts disagree, or the workflow would now propose or be decided differently on the practice warehouse |
+
+The policy engine has no per-action code. An action is declared in YAML and evaluated in a fixed order: unknown action, malformed policy, role, missing fields, field shape, `deny_if`, limits, evidence, daily caps, then shadow mode. A malformed policy is answered with `DENY`, never ignored.
+
+`mode: shadow` computes the normal decision, returns `ESCALATE` instead of `AUTO_EXECUTE`, and records what it would have returned. `tools/autonomy.py` reads the ledger to report, per action, what ran unattended and how approvers ruled, and can re-decide the recorded proposals under a candidate policy directory without touching the live one. [WORKFLOWS.md](WORKFLOWS.md) is the guide to using all of this.
 
 ### Guardrails at a glance
 
@@ -116,7 +143,8 @@ sequenceDiagram
 | Budget | `BudgetLedger` | Sliding window per identity: all tool calls, and a lower cap on questions (each runs a multi-step model agent). Protocol traffic (`initialize`, `tools/list`) is free. Over-budget MCP calls are answered in-protocol so the model sees the reason |
 | Surface | `app.py` | Optional MCP tool allow-list; REST limited to read routes |
 | Redaction | `LineRedactor` | E-mail addresses masked in every proxied response, safe across chunk boundaries. A backstop, not the primary control |
-| Policy | `mcp-gateway/policy.py` | `AUTO_EXECUTE` / `ESCALATE` / `DENY` from YAML thresholds; per-action, percentage, daily-cumulative, confidence, evidence, certified-rule and PII-segment checks |
+| Policy | `mcp-gateway/policy.py` | `AUTO_EXECUTE` / `ESCALATE` / `DENY` for actions declared in YAML: field shape, invalid combinations, per-action and percentage limits, daily totals and counts, evidence and certified-rule checks, shadow mode |
+| Ledger | `mcp-gateway/ledger.py` | Append-only record of every proposal, ruling and outcome. Enforces who may approve and who may report an outcome. E-mail addresses inside a proposal's fields and evidence SQL are masked before it is recorded |
 | Audit | `var/audit/audit.jsonl` | One JSON line per decision with identity, route, tools, outcome, reasons and policy hash. Never tokens or request bodies |
 
 ### Model gate
@@ -146,8 +174,10 @@ The warehouse is generated to make the wrong queries tempting: spend and convers
 - Budget counters and the policy engine's daily totals are in memory, in one process. They reset on restart and are not shared between replicas.
 - Budgets count calls, not tokens or warehouse cost. Upstream does not report token usage per question.
 - Redaction covers e-mail addresses only, by pattern. Names and other identifiers pass through.
-- The agent registry holds one agent. Its role vocabulary (`marketing_agent`, `interactive`) is the gateway's own; upstream has only `admin` and `viewer`.
-- Action execution is simulated. There is no approval UI: escalations are appended to a file.
+- The registry's role vocabulary (`marketing_agent`, `people_ops_approver`, `interactive` and so on) is the gateway's own; upstream has only `admin` and `viewer`. Approvers are registered accounts with an API token, not people signed in through an identity provider.
+- The decision ledger is a file read by one gateway process.
+- Action execution is simulated. Approvals are made from the command line; there is no approval UI.
+- The evidence check is textual and the evidence SQL is supplied by the agent. It catches a dropped certified filter, not a dishonest agent or a reworded time window.
 
 ## Part 2: Taking the pattern to an enterprise stack
 
@@ -173,7 +203,8 @@ The risk to design against is two semantic layers that each define "ROAS". The r
 | One `aoa_reader` role for every query | Per-user execution against the source so row and column rules apply to the asking user. Upstream has SSO federation hooks per connection; this needs validating per engine |
 | API-token registry file | Workload identities issued by the organization's identity provider |
 | In-memory budgets | Shared store; ideally real cost signals from the model gateway and the warehouse |
-| File-based escalation queue | The organization's approval workflow |
+| Approvals from the command line | The organization's approval tool, calling the gateway's `/decisions` routes as the signed-in approver |
+| Decision ledger in a file | A shared database, also holding the daily caps |
 | Simulated action | Action tools wrapping the system of record's own API |
 
 ### Analytics versus actions
@@ -185,4 +216,4 @@ Auto Ontology is a read-only question-answering layer over SQL sources. It is th
 - a policy/document retrieval path for handbook and regional-rule questions
 - Auto Ontology as the analytical component for reporting questions over a replicated warehouse, which is what `hr_gold` and `semantic-packs/employee_experience.yaml` model here
 
-The gateway's policy engine is written to be action-agnostic for this reason: an action is a named kind with required fields and bounds.
+The gateway's policy engine is action-agnostic for this reason: an action is declared in a policy file with its fields and limits. The onboarding workflow in this repository is a first, small step in this direction. It proposes one kind of action, a ticket to the system that owns a backlog, and that action is simulated.

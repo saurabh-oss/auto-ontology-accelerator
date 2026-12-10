@@ -1,8 +1,9 @@
 name: ci
 
 # Runs the checks that need neither NVIDIA Auto Ontology nor a model key:
-# the gateway's guardrail tests, the model gate's tests and the KPI pack drift
-# check.
+# the gateway's guardrail tests, the model gate's tests, and the three contract
+# checks - KPI packs against their golden values, action policies against their
+# scenarios, and workflow contracts rehearsed on the synthetic warehouse.
 
 on:
   push:
@@ -37,8 +38,8 @@ jobs:
       - run: pytest -q
         working-directory: model-gate
 
-  packs:
-    name: KPI pack drift check
+  contracts:
+    name: KPI packs, action policies and workflow rehearsals
     runs-on: ubuntu-latest
     env:
       PGPASSWORD: ci-only-postgres
@@ -62,7 +63,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r tools/requirements.txt
+      - name: Verify action policies against their scenarios
+        run: python tools/policies.py verify
       - name: Verify certified KPIs against their golden values
         run: python tools/packs.py verify
+        env:
+          PGHOST: 127.0.0.1
+      - name: Check workflow contracts and rehearse them on the warehouse
+        run: python tools/workflows.py verify
         env:
           PGHOST: 127.0.0.1
