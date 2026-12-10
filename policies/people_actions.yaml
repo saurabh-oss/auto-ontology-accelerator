@@ -41,6 +41,9 @@ actions:
     daily_count:                                  # per agent identity, per UTC day
       max: 3
       message: "Would be autonomous ticket {value:g} today; the daily limit is {limit:g}."
+    duplicate:                                    # one ticket per owning system, however often the agent runs
+      same: [system]
+      within_hours: 24
     evidence: {required: true, certified: true}
 
     example:
@@ -69,9 +72,22 @@ actions:
         expect: ESCALATE
         reason: name individual employees
       - name: the fourth ticket of the day goes to a human
-        repeat: 4
+        before: [{system: HRIS}, {system: LMS}, {system: IDP}]
         expect: ESCALATE
         reason: daily limit
+      - name: a ticket already raised for a system is not raised again
+        repeat: 2
+        expect: DENY
+        reason: Already decided
+      - name: a backlog still waiting for a human is not queued a second time
+        change: {overdue_tasks: 11, new_hires_affected: 11}
+        repeat: 2
+        expect: ESCALATE
+        reason: No new request was raised
+      - name: the same system a day later is decided afresh
+        repeat: 2
+        after_hours: 25
+        expect: AUTO_EXECUTE
       - name: a proposal with no evidence goes to a human
         remove: [evidence_sql]
         expect: ESCALATE

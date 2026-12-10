@@ -11,6 +11,12 @@
 #   auto_execute    the bounds inside which the agent may act alone; a proposal
 #                   outside any of them is ESCALATED with that bound's message
 #   daily_total     cap on what one agent may do unattended in a UTC day
+#   duplicate       which fields identify the target, so the same action on the
+#                   same thing is decided once. Proposed again while the first is
+#                   waiting for a human: the agent gets the first decision back
+#                   and no second request is raised. Proposed again within
+#                   `within_hours` of being carried out or rejected: refused.
+#                   Name ids and codes here, not free text.
 #   evidence        the SQL behind the proposal must be attached, and must apply
 #                   the certified filters in semantic-packs/*.yaml (`guards:`)
 #   mode            enforce, or shadow: decide as usual but send everything to a
@@ -19,8 +25,10 @@
 #   approver_roles  who may approve an escalation (never a role that proposes)
 #   example         a proposal that must be auto-executed
 #   scenarios       changes to the example and the decision each must get.
-#                   scripts/verify_policies.ps1 runs them and fails if any bound
-#                   is never tripped by a scenario
+#                   `before` proposes other changes first, `repeat` proposes the
+#                   scenario itself several times, `after_hours` makes the last
+#                   proposal that much later. scripts/verify_policies.ps1 runs
+#                   them and fails if any bound is never tripped by a scenario
 #
 # These values are illustrative defaults for the demo, not recommendations.
 version: 2
@@ -62,6 +70,9 @@ actions:
       field: shift_amount_usd
       max: 15000
       message: "Would bring today's autonomous total to ${value:,.2f}; the daily limit is ${limit:,.2f}."
+    duplicate:                                # the same pair of campaigns, whatever the amount
+      same: [source_campaign, target_campaign]
+      within_hours: 24
     evidence: {required: true, certified: true}
 
     example:
@@ -92,9 +103,22 @@ actions:
         expect: ESCALATE
         reason: restricted PII
       - name: the fourth shift of the day crosses the daily total
-        repeat: 4
+        before: [{target_campaign: CMP-1016}, {target_campaign: CMP-1021}, {target_campaign: CMP-1033}]
         expect: ESCALATE
         reason: daily limit
+      - name: the same shift proposed again is not carried out twice
+        repeat: 2
+        expect: DENY
+        reason: Already decided
+      - name: a shift still waiting for a human is not queued a second time
+        change: {shift_amount_usd: 29117.01, source_budget_usd: 1000000}
+        repeat: 2
+        expect: ESCALATE
+        reason: No new request was raised
+      - name: the same shift a day later is decided afresh
+        repeat: 2
+        after_hours: 25
+        expect: AUTO_EXECUTE
       - name: a proposal with no evidence goes to a human
         remove: [evidence_sql]
         expect: ESCALATE
@@ -137,6 +161,9 @@ actions:
       - field: confidence_score
         min: 0.97
         message: "Confidence {value:.2f} is below the required {limit:.2f}."
+    duplicate:
+      same: [campaign]
+      within_hours: 24
     evidence: {required: true, certified: true}
 
     example:
@@ -162,3 +189,7 @@ actions:
       - name: a confidence that is not a probability is refused
         change: {confidence_score: 1.4}
         expect: DENY
+      - name: pausing the same campaign again is refused
+        repeat: 2
+        expect: DENY
+        reason: Already decided

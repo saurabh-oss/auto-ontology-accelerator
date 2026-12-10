@@ -9,6 +9,9 @@ enterprise needs in order to trust an agent with more:
     proposed -> (AUTO_EXECUTE) -------------------> outcome
     proposed -> (DENY)
 
+A proposal that repeats one still waiting for a human does not get a second
+record: the first one notes that it was asked for again (``repeated``).
+
 ``scorecard`` summarises it per action. ``replay`` re-runs the recorded
 proposals against a *candidate* policy and reports which escalations would have
 run unattended and how the approvers actually ruled on them - the evidence for
@@ -20,21 +23,19 @@ start. One gateway process; a multi-replica deployment needs a shared store.
 
 from __future__ import annotations
 
-import calendar
 import json
 import logging
 import threading
-import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from policy import AUTO_EXECUTE, DENY, ESCALATE, Decision, PolicyEngine
+from policy import AUTO_EXECUTE, DENY, ESCALATE, Decision, PolicyEngine, epoch
+from policy import stamp as _stamp
 
 logger = logging.getLogger("aoa.gateway")
 
 PENDING, APPROVED, REJECTED = "pending", "approved", "rejected"
 AUTHORISED, DENIED, EXECUTED, FAILED = "authorised", "denied", "executed", "failed"
-TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class LedgerError(Exception):
@@ -45,14 +46,6 @@ class LedgerError(Exception):
         self.status = status
         self.code = code
         self.message = message
-
-
-def _stamp(now: float | None = None) -> str:
-    return time.strftime(TS_FORMAT, time.gmtime(now))
-
-
-def epoch(ts: str) -> float:
-    return float(calendar.timegm(time.strptime(ts, TS_FORMAT)))
 
 
 def status_of(record: dict[str, Any]) -> str:
@@ -105,9 +98,16 @@ class DecisionLedger:
                 "proposed_by": identity, "role": role, "action": decision.action, "params": params,
                 "decision": decision.decision, "would_have": decision.would_have, "mode": decision.mode,
                 "reasons": decision.reasons, "escalate_to": decision.escalate_to,
-                "policy_version": decision.policy_version,
+                "policy_version": decision.policy_version, "repeat_of": decision.repeat_of,
             })
             return view(self._records[decision.decision_id])
+
+    def repeated(self, decision_id: str) -> dict[str, Any]:
+        """Note that an open decision was proposed again. No new decision is made."""
+        with self._lock:
+            record = self._require(decision_id)
+            self._append({"event": "repeated", "ts": _stamp(), "decision_id": decision_id})
+            return view(record)
 
     def resolve(self, decision_id: str, by: str, verdict: str, note: str) -> dict[str, Any]:
         with self._lock:
@@ -162,6 +162,9 @@ def apply(records: dict[str, dict[str, Any]], event: dict[str, Any]) -> None:
         records[decision_id]["resolution"] = body
     elif decision_id in records and kind == "outcome":
         records[decision_id]["outcome"] = body
+    elif decision_id in records and kind == "repeated":
+        records[decision_id]["repeats"] = int(records[decision_id].get("repeats", 0)) + 1
+        records[decision_id]["last_repeated"] = event.get("ts")
 
 
 def load(path: Path) -> dict[str, dict[str, Any]]:
@@ -189,8 +192,11 @@ def scorecard(records: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "proposed": 0, "auto_executed": 0, "escalated": 0, "denied": 0,
             "approved": 0, "rejected": 0, "pending": 0, "executed": 0, "failed": 0,
             "shadowed": 0, "shadow_approved": 0, "shadow_rejected": 0,
+            "repeats_refused": 0, "repeats_folded": 0,
         })
         row["proposed"] += 1
+        row["repeats_refused"] += bool(record.get("repeat_of"))
+        row["repeats_folded"] += int(record.get("repeats", 0))
         verdict = (record.get("resolution") or {}).get("verdict")
         if record["decision"] == AUTO_EXECUTE:
             row["auto_executed"] += 1
@@ -220,20 +226,31 @@ def replay(records: Iterable[dict[str, Any]], policy_dir: str, packs_dir: str | 
     """Re-decide every recorded proposal under the policy files in ``policy_dir``.
 
     Proposals are replayed in their original order and at their original time, so
-    daily totals accumulate as they would have. Compares the verdict before
-    shadow mode on both sides, so the answer is about the bounds, not the mode.
+    daily totals accumulate and repeats are recognised as they would have been.
+    Compares the verdict before shadow mode on both sides, so the answer is about
+    the bounds, not the mode: what the candidate would have run unattended is
+    treated as done when it was proposed, and what it would have sent to a human
+    keeps the ruling that human actually gave.
     """
     engine = PolicyEngine(policy_dir, packs_dir)
     out: dict[str, dict[str, Any]] = {}
+    history: list[dict[str, Any]] = []
     for record in sorted(records, key=lambda r: r["ts"]):
         was = record.get("would_have") or record["decision"]
         now = engine.evaluate(
-            record["proposed_by"], record["role"], record["action"], record.get("params") or {}, epoch(record["ts"])
+            record["proposed_by"], record["role"], record["action"], record.get("params") or {}, epoch(record["ts"]),
+            history,
         ).would_have
+        kept = ("resolution", "outcome") if now == ESCALATE and record["decision"] == ESCALATE else ()
+        history.append({
+            "decision_id": record["decision_id"], "ts": record["ts"], "proposed_by": record["proposed_by"],
+            "action": record["action"], "params": record.get("params") or {}, "decision": now,
+            **{k: record[k] for k in kept if record.get(k)},
+        })
         row = out.setdefault(record["action"], {
             "replayed": 0, "unchanged": 0,
             "newly_autonomous": {"count": 0, "approved": 0, "rejected": 0, "pending": 0, "rejected_ids": []},
-            "newly_escalated": 0, "other_changes": 0,
+            "newly_escalated": 0, "newly_refused": 0, "other_changes": 0,
         })
         row["replayed"] += 1
         if now == was:
@@ -247,6 +264,8 @@ def replay(records: Iterable[dict[str, Any]], policy_dir: str, packs_dir: str | 
                 widened["rejected_ids"].append(record["decision_id"])
         elif was == AUTO_EXECUTE and now == ESCALATE:
             row["newly_escalated"] += 1
+        elif now == DENY:
+            row["newly_refused"] += 1
         else:
             row["other_changes"] += 1
     return out

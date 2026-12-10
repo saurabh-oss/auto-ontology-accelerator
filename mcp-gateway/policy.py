@@ -10,10 +10,16 @@ by a language model, and is one of:
 
 Actions are *declared*, not coded. A policy file states the shape of a proposal
 (``fields``), what makes it invalid (``deny_if``), the bounds inside which it may
-run unattended (``auto_execute``, ``daily_total``, ``daily_count``), the evidence
-it must carry (``evidence``) and who may approve an exception
-(``approver_roles``). Adding a workflow therefore means adding YAML, not changing
-this module.
+run unattended (``auto_execute``, ``daily_total``, ``daily_count``), what makes
+two proposals the same action on the same thing (``duplicate``), the evidence it
+must carry (``evidence``) and who may approve an exception (``approver_roles``).
+Adding a workflow therefore means adding YAML, not changing this module.
+
+A proposal is decided once. When an agent proposes again what it has already
+proposed, the caller passes the earlier decisions in (the gateway reads them
+from its ledger) and the answer points at the earlier one: still waiting for a
+human, so no second request is raised; or already carried out or rejected, so it
+is refused. Nothing runs unattended twice because an agent ran twice.
 
 Two things make a policy safe to change:
 
@@ -30,6 +36,7 @@ code. Each decision carries the SHA-256 of the policy files that produced it.
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import re
 import threading
@@ -37,7 +44,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
@@ -49,6 +56,15 @@ MODES = ("enforce", "shadow")
 EVIDENCE_FIELD = "evidence_sql"
 FIELD_TYPES = ("string", "number", "boolean")
 SHADOW_REASON = "Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy."
+TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def stamp(now: float | None = None) -> str:
+    return time.strftime(TS_FORMAT, time.gmtime(now))
+
+
+def epoch(ts: str) -> float:
+    return float(calendar.timegm(time.strptime(ts, TS_FORMAT)))
 
 
 @dataclass
@@ -64,6 +80,8 @@ class Decision:
     would_have: str = ""
     # Which bounds this proposal tripped (internal: used to measure scenario coverage).
     tripped: list[str] = field(default_factory=list, repr=False)
+    # The earlier decision this proposal repeats, when it is the same action on the same thing.
+    repeat_of: str | None = None
 
     def __post_init__(self) -> None:
         self.would_have = self.would_have or self.decision
@@ -78,6 +96,7 @@ class Decision:
             "policy_version": self.policy_version,
             "mode": self.mode,
             "would_have": self.would_have,
+            "repeat_of": self.repeat_of,
         }
 
 
@@ -259,7 +278,81 @@ def validate_action(name: str, spec: Any) -> list[str]:
     count = spec.get("daily_count")
     if count is not None and (not isinstance(count, dict) or _number(count.get("max")) is None):
         out.append(f"{name}: 'daily_count' needs a numeric max.")
+    duplicate = spec.get("duplicate")
+    if duplicate is not None:
+        same = duplicate.get("same") if isinstance(duplicate, dict) else None
+        hours = _number(duplicate.get("within_hours")) if isinstance(duplicate, dict) else None
+        if not isinstance(same, list) or not same or hours is None or hours <= 0:
+            out.append(f"{name}: 'duplicate' needs 'same' (the fields that identify the target) and a positive 'within_hours'.")
+        else:
+            for fname in same:
+                if not isinstance(fields.get(fname), dict) or fields[fname].get("optional"):
+                    out.append(f"{name}: duplicate refers to '{fname}', which is not a declared required field.")
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Repeats: the same action on the same thing is decided once
+# --------------------------------------------------------------------------- #
+OPEN, CLOSED = "open", "closed"
+
+
+def _key(value: Any) -> Any:
+    return value.strip().casefold() if isinstance(value, str) else value
+
+
+def _standing(record: dict[str, Any], at: float) -> tuple[str, float, str] | None:
+    """How an earlier decision stood at time ``at``: (open or closed, since when, in words).
+
+    Open means a human has not ruled yet, or has approved and the agent has not
+    carried it out. Closed means it ran or was rejected. None means it does not
+    count: it was denied, or it failed and may be tried again. Rulings and
+    outcomes later than ``at`` are ignored, so a replay sees what was known then.
+    """
+    if record.get("decision") == DENY:
+        return None
+    outcome = record.get("outcome") or {}
+    if outcome and epoch(outcome["ts"]) <= at:
+        if outcome.get("status") == "failed":
+            return None
+        return CLOSED, epoch(outcome["ts"]), f"was carried out at {outcome['ts']}"
+    if record.get("decision") == AUTO_EXECUTE:
+        return CLOSED, epoch(record["ts"]), f"was authorised at {record['ts']}"
+    resolution = record.get("resolution") or {}
+    if resolution and epoch(resolution["ts"]) <= at:
+        if resolution.get("verdict") == "rejected":
+            return CLOSED, epoch(resolution["ts"]), f"was rejected by {resolution.get('by')} at {resolution['ts']}"
+        return OPEN, epoch(resolution["ts"]), f"was approved by {resolution.get('by')} at {resolution['ts']} and is waiting to be carried out"
+    return OPEN, epoch(record["ts"]), f"has been waiting for a human since {record['ts']}"
+
+
+def find_repeat(
+    rule: dict[str, Any], identity: str, action: str, params: dict[str, Any],
+    earlier: Iterable[dict[str, Any]], at: float,
+) -> tuple[dict[str, Any], str, str] | None:
+    """The earlier decision this proposal repeats: (record, open or closed, in words), or None.
+
+    An earlier decision counts for as long as it is open, and for
+    ``within_hours`` after it was carried out or rejected.
+    """
+    target = [_key(params.get(f)) for f in rule["same"]]
+    window = float(rule["within_hours"]) * 3600
+    found: tuple[dict[str, Any], str, str, float] | None = None
+    for record in earlier:
+        if record.get("action") != action or str(record.get("proposed_by", "")).lower() != identity.lower():
+            continue
+        if epoch(record["ts"]) > at or [_key((record.get("params") or {}).get(f)) for f in rule["same"]] != target:
+            continue
+        standing = _standing(record, at)
+        if standing is None:
+            continue
+        state, since, words = standing
+        if state == CLOSED and at - since > window:
+            continue
+        # The one whose standing changed most recently says the most about where things are.
+        if found is None or since > found[3]:
+            found = (record, state, words, since)
+    return found[:3] if found else None
 
 
 def _say(bound: dict[str, Any], default: str, **values: Any) -> str:
@@ -328,9 +421,15 @@ class PolicyEngine:
 
     # -- evaluation ---------------------------------------------------------
     def evaluate(
-        self, identity: str, role: str, action: str, params: dict[str, Any], now: float | None = None
+        self, identity: str, role: str, action: str, params: dict[str, Any], now: float | None = None,
+        earlier: Iterable[dict[str, Any]] = (),
     ) -> Decision:
-        """Decide one proposal. ``now`` (epoch seconds) lets a replay use the original time."""
+        """Decide one proposal.
+
+        ``now`` (epoch seconds) lets a replay use the original time. ``earlier``
+        is what this identity has proposed before, as ledger records; without it
+        a repeat cannot be recognised.
+        """
         with self._lock:
             self._load_if_changed()
             spec = self._actions.get(action)
@@ -364,6 +463,25 @@ class PolicyEngine:
                     a, b = rule["not_above"]
                     if float(params[a]) > float(params[b]):
                         return deny(_say(rule, f"{a} must not exceed {b}."))
+
+            rule = spec.get("duplicate")
+            repeat = find_repeat(rule, identity, action, params, earlier, time.time() if now is None else now) if rule else None
+            if repeat:
+                record, state, words = repeat
+                subject = ", ".join(f"{f} {params[f]}" for f in rule["same"])
+                first = str(record["decision_id"])
+                if state == OPEN:
+                    return Decision(
+                        ESCALATE, action,
+                        [f"Already proposed: decision {first[:8]} for the same {subject} {words}. No new request was raised."],
+                        self._version, escalate_to=spec.get("escalate_to"), mode=mode, tripped=["duplicate"], repeat_of=first,
+                    )
+                return Decision(
+                    DENY, action,
+                    [f"Already decided: decision {first[:8]} for the same {subject} {words}. "
+                     f"The same action on the same target is decided once in {float(rule['within_hours']):g} hours."],
+                    self._version, mode=mode, tripped=["duplicate"], repeat_of=first,
+                )
 
             reasons, tripped = self._bounds(spec, params)
 
@@ -461,9 +579,15 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
     """Run every action's ``example`` and ``scenarios``.
 
     Each action must ship an ``example`` proposal that is auto-executed, at least
-    one scenario that escalates and one that is denied, and every bound it
-    declares must be tripped by some scenario. Results are compared against the
-    verdict *before* shadow mode, so switching ``mode`` never changes what passes.
+    one scenario that escalates and one that is denied, a ``duplicate`` rule, and
+    every bound it declares must be tripped by some scenario. Results are compared
+    against the verdict *before* shadow mode, so switching ``mode`` never changes
+    what passes.
+
+    A scenario changes the example (``change``, ``remove``, ``role``) and may
+    propose more than once: ``before`` lists changes proposed first, each as its
+    own proposal; ``repeat`` proposes the scenario itself that many times; and
+    ``after_hours`` makes the last proposal that much later.
 
     Returns one dict per check: {action, name, ok, detail}.
     """
@@ -491,9 +615,23 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
             params = {**example, **(case.get("change") or {})}
             for gone in case.get("remove") or []:
                 params.pop(gone, None)
+            who, as_role = "scenario@example.com", str(case.get("role", role))
+            earlier: list[dict[str, Any]] = []
+
+            def propose(proposal: dict[str, Any], when: float) -> Decision:
+                made = engine.evaluate(who, as_role, action, proposal, when, earlier)
+                # Remembered as if enforcing, so the mode never changes what a scenario proves.
+                earlier.append({"decision_id": made.decision_id, "ts": stamp(when), "proposed_by": who,
+                                "action": action, "params": proposal, "decision": made.would_have})
+                return made
+
+            for prior in case.get("before") or []:
+                propose({**params, **prior}, SCENARIO_NOW)
+            times = int(case.get("repeat", 1))
             decision = None
-            for _ in range(int(case.get("repeat", 1))):
-                decision = engine.evaluate("scenario@example.com", str(case.get("role", role)), action, params, SCENARIO_NOW)
+            for turn in range(times):
+                last = turn == times - 1
+                decision = propose(params, SCENARIO_NOW + (float(case.get("after_hours", 0)) * 3600 if last else 0))
             assert decision is not None
             verdict, expect = decision.would_have, str(case.get("expect"))
             fragment = str(case.get("reason") or "")
@@ -512,8 +650,12 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
                 results.append({"action": action, "name": f"coverage: a scenario that ends in {needed}", "ok": False,
                                 "detail": "No scenario shows this action being "
                                           + ("escalated." if needed == ESCALATE else "denied.")})
+        if not spec.get("duplicate"):
+            results.append({"action": action, "name": "duplicate", "ok": False,
+                            "detail": "No 'duplicate' rule, so the same proposal made twice would be decided twice. "
+                                      "Say which fields identify the target and for how long."})
         declared = [_bound_id(i, b) for i, b in enumerate(spec.get("auto_execute") or [])]
-        declared += [k for k in ("daily_total", "daily_count") if spec.get(k)]
+        declared += [k for k in ("daily_total", "daily_count", "duplicate") if spec.get(k)]
         evidence = spec.get("evidence") or {}
         declared += ["evidence required"] * bool(evidence.get("required", True))
         for bound in declared:

@@ -55,8 +55,8 @@
       </div>
       <ul class="stats" aria-label="Project facts">
         <li><b data-count="13">13</b><span>certified KPIs, each with a golden value</span></li>
-        <li><b data-count="26">26</b><span>policy checks; every limit is exercised</span></li>
-        <li><b data-count="62">62</b><span>automated tests, no model needed</span></li>
+        <li><b data-count="33">33</b><span>policy checks; every limit is exercised</span></li>
+        <li><b data-count="71">71</b><span>automated tests, no model needed</span></li>
         <li><b data-count="0">0</b><span>upstream files modified</span></li>
       </ul>
     </div>
@@ -359,7 +359,7 @@
     <header class="section-head reveal">
       <p class="kicker">05 · Policy as tested code</p>
       <h2>Written limits, proven by scenarios.</h2>
-      <p>Approval is not left to a model's judgment. An agent submits its proposal and the SQL behind it; the gateway answers from limits declared in <code>policies/marketing_actions.yaml</code>. The same file carries eleven scenarios for this action, and a verifier fails if any limit is never tripped. Move the controls: this panel runs the same rules.</p>
+      <p>Approval is not left to a model's judgment. An agent submits its proposal and the SQL behind it; the gateway answers from limits declared in <code>policies/marketing_actions.yaml</code>. The same file carries fourteen scenarios for this action, and a verifier fails if any limit is never tripped. Move the controls: this panel runs the same rules.</p>
     </header>
 
     <div class="policy reveal">
@@ -540,6 +540,8 @@ notepad .env
           <li>Drifted evidence is escalated, with the missing rule named</li>
           <li>Two workflow contracts rehearsed in CI; every policy limit tripped by a scenario</li>
           <li>Proposals, shadow decisions and outcomes recorded in the ledger, and a candidate policy replayed against them</li>
+          <li>A person approved an escalation and the agent carried it out</li>
+          <li>Running an agent twice does nothing twice: a repeat is answered with the earlier decision</li>
         </ul>
       </div>
       <div class="status-col reveal">
@@ -550,8 +552,8 @@ notepad .env
           <li>Budgets count calls, not tokens; counters and the ledger live in one process</li>
           <li>Redaction covers e-mail patterns only</li>
           <li>Desktop MCP clients not yet tried against the gateway</li>
-          <li>Actions are simulated. Approval is tested but has not been run live, and approvers use a command line</li>
-          <li>A repeated proposal is not recognised; only the daily caps stop it</li>
+          <li>Actions are simulated, and approvers use a command line</li>
+          <li>A repeat is recognised per agent, by comparing ids as text</li>
           <li>The autonomy record holds a handful of sample proposals, not weeks of real ones</li>
         </ul>
       </div>

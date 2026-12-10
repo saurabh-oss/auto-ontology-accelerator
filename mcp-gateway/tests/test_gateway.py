@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app  # noqa: E402
 from guardrails import LineRedactor, Settings, redact, token_fingerprint  # noqa: E402
 from ledger import load, replay, scorecard  # noqa: E402
-from policy import PolicyEngine, run_scenarios  # noqa: E402
+from policy import PolicyEngine, run_scenarios, stamp  # noqa: E402
 
 API = "http://ao-frontend:3000"
 MCP = "http://ao-mcp:3003"
@@ -72,6 +72,9 @@ actions:
       field: shift_amount_usd
       max: 8000
       message: "Would bring today's autonomous total to ${value:,.2f}; the daily limit is ${limit:,.2f}."
+    duplicate:
+      same: [source_campaign, target_campaign]
+      within_hours: 24
     example:
       source_campaign: CMP-1005
       target_campaign: CMP-1001
@@ -85,7 +88,11 @@ actions:
       - {name: large share, change: {source_budget_usd: 20000}, expect: ESCALATE, reason: of the source budget}
       - {name: unsure, change: {confidence_score: 0.5}, expect: ESCALATE}
       - {name: pii, change: {touches_pii_segment: true}, expect: ESCALATE}
-      - {name: third of the day, repeat: 3, expect: ESCALATE, reason: daily limit}
+      - name: third of the day
+        before: [{target_campaign: CMP-1002}, {target_campaign: CMP-1003}]
+        expect: ESCALATE
+        reason: daily limit
+      - {name: twice, repeat: 2, expect: DENY, reason: Already decided}
       - {name: no evidence, remove: [evidence_sql], expect: ESCALATE}
       - {name: to itself, change: {target_campaign: CMP-1005}, expect: DENY}
 """
@@ -390,8 +397,9 @@ def test_policy_escalates_outside_bounds(gateway, overrides, fragment):
 def test_policy_daily_total_escalates_once_exhausted(gateway):
     client, _, _ = gateway()
     assert client.post("/policy/evaluate", json=shift(shift_amount_usd=4000.0), headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
-    assert client.post("/policy/evaluate", json=shift(shift_amount_usd=4000.0), headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
-    third = client.post("/policy/evaluate", json=shift(shift_amount_usd=1000.0), headers=AGENT).json()
+    second = shift(shift_amount_usd=4000.0, target_campaign="CMP-1002")
+    assert client.post("/policy/evaluate", json=second, headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
+    third = client.post("/policy/evaluate", json=shift(shift_amount_usd=1000.0, target_campaign="CMP-1003"), headers=AGENT).json()
     assert third["decision"] == "ESCALATE" and "daily limit" in third["reasons"][0]
 
 
@@ -482,7 +490,7 @@ def test_shadow_mode_sends_everything_to_a_human_and_records_what_would_have_run
     inside = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
     assert inside["decision"] == "ESCALATE" and inside["would_have"] == "AUTO_EXECUTE" and inside["mode"] == "shadow"
     assert "Shadow mode" in inside["reasons"][0]
-    outside = client.post("/policy/evaluate", json=shift(confidence_score=0.5), headers=AGENT).json()
+    outside = client.post("/policy/evaluate", json=shift(confidence_score=0.5, target_campaign="CMP-1002"), headers=AGENT).json()
     assert outside["decision"] == "ESCALATE" and outside["would_have"] == "ESCALATE"
     # Nothing in shadow mode may be carried out without a human.
     assert client.post(f"/decisions/{inside['decision_id']}/outcome", json={"status": "executed"}, headers=AGENT).status_code == 409
@@ -495,6 +503,8 @@ def test_shadow_mode_sends_everything_to_a_human_and_records_what_would_have_run
         ("    approver_roles: [marketing_ops_approver]|    approver_roles: [marketing_agent]", "both propose and approve"),
         ("      - field: shift_amount_usd\n        max: 5000|      - field: no_such_field\n        max: 5000", "undeclared field"),
         ("      shift_amount_usd: {type: number, min_exclusive: 0}|      shift_amount_usd: {type: money}", "needs a type"),
+        ("      within_hours: 24|      within_hours: 0", "'duplicate' needs"),
+        ("      same: [source_campaign, target_campaign]|      same: [source_campaign, touches_pii_segment]", "not a declared required field"),
     ],
 )
 def test_a_malformed_policy_denies_instead_of_guessing(gateway, broken, complaint):
@@ -613,10 +623,10 @@ def test_the_ledger_survives_a_restart_and_masks_addresses(gateway, tmp_path):
 def test_scorecard_and_replay_show_what_a_wider_bound_would_have_done(gateway, tmp_path):
     client, _, _ = gateway()
     propose(client)                                                          # runs alone
-    approved = propose(client, shift_amount_usd=7000.0)["decision_id"]       # over the cap; a human approves
-    rejected = propose(client, shift_amount_usd=7500.0)["decision_id"]       # over the cap; a human rejects
-    unsure = propose(client, confidence_score=0.5)["decision_id"]            # stays escalated under any cap
-    propose(client, shift_amount_usd=-1.0)                                   # denied
+    approved = propose(client, shift_amount_usd=7000.0, target_campaign="CMP-1002")["decision_id"]   # over the cap; a human approves
+    rejected = propose(client, shift_amount_usd=7500.0, target_campaign="CMP-1003")["decision_id"]   # over the cap; a human rejects
+    unsure = propose(client, confidence_score=0.5, target_campaign="CMP-1004")["decision_id"]        # stays escalated under any cap
+    propose(client, shift_amount_usd=-1.0, target_campaign="CMP-1006")       # denied
     client.post(f"/decisions/{approved}/resolve", json={"verdict": "approve"}, headers=APPROVER)
     client.post(f"/decisions/{rejected}/resolve", json={"verdict": "reject"}, headers=APPROVER)
     client.post(f"/decisions/{approved}/outcome", json={"status": "executed"}, headers=AGENT)
@@ -638,6 +648,100 @@ def test_scorecard_and_replay_show_what_a_wider_bound_would_have_done(gateway, t
     # Replaying the policy that produced the record changes nothing.
     same = replay(records, str(tmp_path / "policies"))["campaign_budget_shift"]
     assert same["unchanged"] == 5
+
+
+# -- repeats: the same action on the same thing is decided once ----------------------------
+def test_an_action_already_carried_out_is_not_carried_out_again(gateway, tmp_path):
+    client, _, audit = gateway()
+    first = propose(client)
+    assert first["decision"] == "AUTO_EXECUTE" and first["repeat_of"] is None
+    client.post(f"/decisions/{first['decision_id']}/outcome", json={"status": "executed"}, headers=AGENT)
+    # The next run sees a slightly different number and proposes the same shift again.
+    again = propose(client, shift_amount_usd=2999.97)
+    assert again["decision"] == "DENY" and again["repeat_of"] == first["decision_id"]
+    assert "Already decided" in again["reasons"][0] and "was carried out at" in again["reasons"][0]
+    assert again["decision_id"] != first["decision_id"]
+    assert client.post(f"/decisions/{again['decision_id']}/outcome", json={"status": "executed"}, headers=AGENT).status_code == 409
+    assert f'"repeat_of":"{first["decision_id"]}"' in audit.read_text().replace(" ", "")
+    # A different pair of campaigns is a different action; so is another agent's proposal.
+    assert propose(client, target_campaign="CMP-1002")["decision"] == "AUTO_EXECUTE"
+    assert client.post("/policy/evaluate", json=shift(), headers=OTHER_AGENT).json()["decision"] == "AUTO_EXECUTE"
+    # The ledger is the memory, so a restarted gateway still knows.
+    restarted, _, _ = gateway()
+    assert propose(restarted)["decision"] == "DENY"
+    card = scorecard(load(tmp_path / "decisions.jsonl").values())["campaign_budget_shift"]
+    assert (card["proposed"], card["auto_executed"], card["denied"], card["repeats_refused"]) == (5, 3, 2, 2)
+
+
+def test_a_proposal_still_waiting_for_a_human_is_not_queued_twice(gateway):
+    client, _, _ = gateway()
+    first = propose(client, shift_amount_usd=9000.0)
+    again = propose(client, shift_amount_usd=9100.0)
+    assert again["decision"] == "ESCALATE" and again["decision_id"] == first["decision_id"] == again["repeat_of"]
+    assert "No new request was raised" in again["reasons"][0]
+    queue = client.get("/decisions?status=pending", headers=APPROVER).json()["decisions"]
+    assert len(queue) == 1 and queue[0]["repeats"] == 1 and queue[0]["params"]["shift_amount_usd"] == 9000.0
+
+    client.post(f"/decisions/{first['decision_id']}/resolve", json={"verdict": "approve"}, headers=APPROVER)
+    waiting = propose(client, shift_amount_usd=9000.0)
+    assert waiting["decision_id"] == first["decision_id"] and "waiting to be carried out" in waiting["reasons"][0]
+    client.post(f"/decisions/{first['decision_id']}/outcome", json={"status": "executed"}, headers=AGENT)
+    done = propose(client, shift_amount_usd=9000.0)
+    assert done["decision"] == "DENY" and done["repeat_of"] == first["decision_id"]
+    assert len(client.get("/decisions", headers=AGENT).json()["decisions"]) == 2
+
+
+def test_a_rejected_proposal_cannot_be_asked_for_again_the_same_day(gateway):
+    client, _, _ = gateway()
+    first = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    client.post(f"/decisions/{first}/resolve", json={"verdict": "reject", "note": "not this quarter"}, headers=APPROVER)
+    again = propose(client, shift_amount_usd=3000.0)     # now small enough to run alone, were it new
+    assert again["decision"] == "DENY" and "was rejected by ops.approver@example.com" in again["reasons"][0]
+
+
+def test_a_failed_action_may_be_proposed_again(gateway):
+    client, _, _ = gateway()
+    first = propose(client)["decision_id"]
+    client.post(f"/decisions/{first}/outcome", json={"status": "failed", "detail": "api down"}, headers=AGENT)
+    retry = propose(client)
+    assert retry["decision"] == "AUTO_EXECUTE" and retry["repeat_of"] is None and retry["decision_id"] != first
+
+
+def test_a_repeat_stops_counting_once_its_window_has_passed(tmp_path):
+    engine = PolicyEngine(str(write_policy(tmp_path)))
+    who, params, start = "a@example.com", shift()["params"], 1_800_000_000.0
+    record = {"decision_id": "first", "ts": stamp(start), "proposed_by": who, "action": "campaign_budget_shift",
+              "params": params, "decision": "AUTO_EXECUTE"}
+    decide = lambda hours, earlier: engine.evaluate(  # noqa: E731
+        who, "marketing_agent", "campaign_budget_shift", params, start + hours * 3600, earlier)
+    assert decide(23, [record]).decision == "DENY"
+    assert decide(25, [record]).decision == "AUTO_EXECUTE"
+    # A request nobody has ruled on stays open however long it waits.
+    waiting = {**record, "decision": "ESCALATE"}
+    assert decide(72, [waiting]).repeat_of == "first"
+    # A ruling counts from when it was made, not from when the proposal was.
+    rejected = {**waiting, "resolution": {"verdict": "rejected", "by": "b@example.com", "ts": stamp(start + 20 * 3600)}}
+    assert decide(40, [rejected]).decision == "DENY" and decide(45, [rejected]).decision == "AUTO_EXECUTE"
+    # Without the earlier decisions nothing can be recognised.
+    assert decide(1, []).decision == "AUTO_EXECUTE"
+
+
+def test_an_action_without_a_duplicate_rule_fails_verification(tmp_path):
+    bare = POLICY.replace("    duplicate:\n      same: [source_campaign, target_campaign]\n      within_hours: 24\n", "")
+    bare = bare.replace("      - {name: twice, repeat: 2, expect: DENY, reason: Already decided}\n", "")
+    assert bare.count("duplicate") == 0 and "twice" not in bare
+    failed = [r for r in run_scenarios(str(write_policy(tmp_path, bare))) if not r["ok"]]
+    assert [r["name"] for r in failed] == ["duplicate"]
+
+
+def test_replay_shows_what_recognising_repeats_would_have_refused(gateway, tmp_path):
+    """A record made before the rule existed: the same shift ran twice. Replay the rule against it."""
+    before = POLICY.replace("    duplicate:\n      same: [source_campaign, target_campaign]\n      within_hours: 24\n", "")
+    client, _, _ = gateway(policy_text=before)
+    assert propose(client)["decision"] == "AUTO_EXECUTE" and propose(client)["decision"] == "AUTO_EXECUTE"
+    records = list(load(tmp_path / "decisions.jsonl").values())
+    with_rule = replay(records, str(write_policy(tmp_path, POLICY, "with-rule")))["campaign_budget_shift"]
+    assert (with_rule["replayed"], with_rule["unchanged"], with_rule["newly_refused"]) == (2, 1, 1)
 
 
 def test_replay_reports_a_tightened_bound(tmp_path):

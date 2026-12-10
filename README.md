@@ -23,6 +23,7 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | Understand ontologies, Auto Ontology and this project from scratch | [`docs/CONCEPTS.md`](docs/CONCEPTS.md) |
 | Build a governed agentic workflow of your own | [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md) |
 | Plan this on Databricks with Unity Catalog, Snowflake, BigQuery or others | [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) |
+| Demonstrate it to someone, step by step | [`docs/DEMO.md`](docs/DEMO.md) |
 | See how the parts fit and what is trusted | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | Know what is not done | [`docs/GAPS.md`](docs/GAPS.md) |
 
@@ -44,6 +45,7 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | **Evidence** | SQL returned with each answer | A check that the SQL behind an action applies the certified rules. An action built on drifted SQL is escalated, with the missing rule named |
 | **Tested policy** | Not applicable | Every action ships examples with the decision each must get. A verifier fails if any limit is never exercised |
 | **Approvals** | Not applicable | A decision ledger: escalations wait for a named approver role, nobody approves their own proposal, and the agent carries out only what was approved |
+| **Repeats** | Not applicable | The same action on the same target is decided once. An agent that runs again gets the earlier decision back: no second request to the approver, and nothing carried out twice |
 | **Earning autonomy** | Not applicable | Shadow mode for new actions, a scorecard of how approvers ruled, and replay of a candidate policy against recorded proposals |
 | **Workflow contracts** | Not applicable | One file per workflow naming its KPIs, actions, agent and approvers, rehearsed on the practice warehouse in CI |
 | **KPI definitions** | SQL attributes you certify in the UI | Version-controlled KPI packs: each metric is complete SQL with a golden value, plus the wrong-but-plausible queries it must not be confused with. A verifier fails on drift, with no model involved |
@@ -80,7 +82,7 @@ A workflow is one decision an agent is trusted with. The onboarding workflow, ad
 | File | What it holds |
 | --- | --- |
 | [`semantic-packs/employee_experience.yaml`](semantic-packs/employee_experience.yaml) | The KPI "Onboarding Backlog by System" as complete SQL, its golden rows, a tempting wrong query, and the guard rule that "overdue" means pending and past its due date |
-| [`policies/people_actions.yaml`](policies/people_actions.yaml) | The action `onboarding_queue_escalation`: its fields, the limits inside which it runs alone, who may approve, `mode: shadow`, and eight scenarios |
+| [`policies/people_actions.yaml`](policies/people_actions.yaml) | The action `onboarding_queue_escalation`: its fields, the limits inside which it runs alone, who may approve, `mode: shadow`, and eleven scenarios |
 | [`agents/onboarding_unblocker_agent.py`](agents/onboarding_unblocker_agent.py) | About 70 lines: the question to ask, the columns the answer must have, and how findings become proposals |
 | [`workflows/onboarding_unblocker.yaml`](workflows/onboarding_unblocker.yaml) | The contract: the agent's identity and role, the approver, the KPIs and actions it uses, and what must happen in rehearsal |
 
@@ -221,7 +223,21 @@ The escalation now waits for a human. As the approver:
 
 Change a limit in [`policies/marketing_actions.yaml`](policies/marketing_actions.yaml) and run the agent again; the gateway reloads the file and the decision changes.
 
-Run the agent again without changing anything and it proposes the same shift again, and the gateway allows it again until the daily total is reached. Recognising a repeated proposal is an open item ([GAPS](docs/GAPS.md), R9d).
+Run the agent again without changing anything and it proposes the same two shifts. The gateway recognises both from its ledger. Nothing is carried out twice, and the approver's queue does not grow:
+
+```text
+  campaign_budget_shift: $4,357.08  CMP-1005 -> CMP-1039
+    decision:  DENY
+      - Already decided: decision b0482abc for the same source_campaign CMP-1005, target_campaign CMP-1039 was carried out at 2026-12-10T19:48:30Z. The same action on the same target is decided once in 24 hours.
+    -> a repeat; nothing done
+
+  campaign_budget_shift: $29,117.01  CMP-1007 -> CMP-1016
+    decision:  ESCALATE
+      - Already proposed: decision fb5f519d for the same source_campaign CMP-1007, target_campaign CMP-1016 has been waiting for a human since 2026-12-10T19:48:30Z. No new request was raised.
+    -> [Tier 3] already in the decision ledger; no second request raised
+```
+
+What counts as "the same" is declared per action (`duplicate:` in the policy file), and the agent keeps no memory of its own.
 
 ### 4. Run a second workflow in shadow mode, and read the record
 
@@ -335,12 +351,13 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Whole stack builds and starts from nothing | Verified | `stack.ps1 destroy`, then `up`: every service healthy, both migrations pass |
 | Warehouse generation is deterministic; source role is read-only | Verified | identical results on Postgres 16 and 17 and after regeneration; a `DELETE` as the reader role is refused |
 | Certified KPIs match their golden values; traps give different answers | Verified | `verify_packs.ps1`: 13 metrics and 6 traps |
-| Gateway guardrails, evidence guards, policy engine and decision ledger | Verified | 55 tests against a fake upstream, plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence |
-| Action policies behave as their scenarios say | Verified | `verify_policies.ps1`: 3 actions, 3 examples and 23 scenarios; every limit tripped by at least one |
+| Gateway guardrails, evidence guards, policy engine and decision ledger | Verified | 64 tests against a fake upstream, plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence |
+| Action policies behave as their scenarios say | Verified | `verify_policies.ps1`: 3 actions, 3 examples and 30 scenarios; every limit tripped by at least one |
 | Workflow contracts are consistent and rehearse as stated | Verified | `verify_workflows.ps1`: 2 contracts, 6 rehearsal steps, on certified SQL with the gateway's own policy engine |
 | A second workflow from files alone | Verified | the onboarding workflow is a KPI, a policy file, an agent module and a contract; no gateway code names either workflow or its actions |
 | Propose, decide and record through the live gateway | Verified | marketing: one `AUTO_EXECUTE` ($4,357.08, carried out, outcome recorded) and one `ESCALATE` ($29,117.01). Onboarding, in shadow mode: four `ESCALATE`, three of which policy would have allowed |
-| Approve, then carry out | Tested, not yet run live | the gateway's approval rules are covered by the test suite (approver role, no self-approval, one ruling, proposer-only outcome). `approve.ps1 list` and `run_agent.ps1 -Resume` ran live; a live approval has not been made |
+| Approve, then carry out | Verified | one live approval: a person approved the onboarding ticket for the HR system with `approve.ps1` (decision `82f04982`), and `run_agent.ps1 -Workflow onboarding_unblocker -Resume` carried it out and recorded the outcome. A live rejection has not been made; the rules (approver role, no self-approval, one ruling, proposer-only outcome) are covered by the test suite |
+| A repeated proposal is decided once | Verified | live, by running both agents again: the $4,357 shift already carried out was refused, the ticket already carried out was refused, and every proposal still waiting for a human was answered with the existing request instead of a new one. The earlier double execution is recorded in [GAPS](docs/GAPS.md) |
 | Scorecard and policy replay on the recorded ledger | Verified | `autonomy.ps1` on six live proposals; a candidate policy with a wider limit released one escalation and pushed another to a human through the daily count |
 | Model gate on a free key | Verified | 7 tests; live: about 200 model calls during ingest and compilation, every rate-limit refusal absorbed, none returned to upstream |
 | Catalog ingest, embeddings, PII classification | Verified | 8 tables, 64 columns, 72 embeddings; 63 of 64 columns classified, all five truly personal columns tagged (see [GAPS](docs/GAPS.md) for false positives) |
@@ -358,7 +375,7 @@ auto-ontology-accelerator/
 ├── docker-compose.accelerator.yml   overlay applied on top of upstream's compose file
 ├── upstream.lock                    upstream commit this was built and tested against
 ├── .env.example                     every setting, documented
-├── scripts/                         setup, stack, bootstrap, verify_*, run_agent, approve, autonomy, site_screenshots (PowerShell)
+├── scripts/                         setup, stack, bootstrap, verify_*, run_agent, approve, autonomy, demo, site_screenshots (PowerShell)
 ├── synthetic-data/                  warehouse generator (SQL) and the seed job
 ├── semantic-packs/                  certified KPI definitions with goldens and traps
 ├── policies/                        declared actions: limits, mode, approver roles, scenarios
@@ -367,7 +384,7 @@ auto-ontology-accelerator/
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          shared agent loop and the two sample workflow agents
 ├── tools/                           pack, policy and workflow verifiers, approvals, autonomy report, bootstrap
-├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, ENTERPRISE_ADOPTION.md, GAPS.md, images/
+├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
 ```
@@ -384,6 +401,7 @@ auto-ontology-accelerator/
 | Run a workflow's agent; carry out approved actions | `.\scripts\run_agent.ps1 -Workflow <name>` · add `-Resume` |
 | Rule on escalations as an approver | `.\scripts\approve.ps1 list` · `approve <id>` · `reject <id>` |
 | Autonomy scorecard; replay a candidate policy | `.\scripts\autonomy.ps1` · `.\scripts\autonomy.ps1 replay <folder>` |
+| Prepare a demonstration: empty the record (archived, not deleted), write a candidate policy, run a probe | `.\scripts\demo.ps1 reset` · `candidate` · `spoof` · `drift` · `status` |
 | Regenerate the warehouse | `.\scripts\stack.ps1 reseed` |
 | pgAdmin as well | `.\scripts\stack.ps1 up -Tools` |
 | Delete everything, including data | `.\scripts\stack.ps1 destroy` |

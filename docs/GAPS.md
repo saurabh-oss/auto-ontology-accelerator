@@ -39,6 +39,7 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Windows checkout | Git for Windows converts LF to CRLF by default. Upstream's images embed shell scripts, so a default clone builds images whose containers exit with `entrypoint.sh: No such file or directory` | Fixed: setup clones upstream with `core.autocrlf=false` and repairs an existing clone |
 | Actions | Each action was a hand-written Python function in the gateway, so a second workflow meant changing gateway code; thresholds had no tests of their own | Fixed: actions are declared in `policies/*.yaml` with scenarios, verified by `tools/policies.py` |
 | Approvals | Escalations were appended to a file that nothing read | Fixed at the gateway: a decision ledger with approver roles. See R9 for what remains |
+| Repeats | A repeated proposal was not recognised. Running the marketing agent twice in a day carried out the same $4,357 shift twice, and each run of the onboarding agent added four more requests to the approver's queue. This happened here | Fixed: each action declares what makes two proposals the same (`duplicate:`), and the gateway decides it once, from its ledger. See R9d for what remains |
 | Repository hygiene | No license, no `.gitignore` (so `.env` would have been committed), no tests | Fixed: Apache-2.0, NOTICE, ignore rules, gateway test suite, pack verifier |
 | Naming | Sample data and docs named a real company and used look-alike e-mail domains | Fixed: fictional company, reserved `.example` domains |
 
@@ -68,7 +69,7 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R9. Approvals: built at the gateway, not yet connected to anything people use.** Escalations are recorded in the gateway's decision ledger. An approver with the right role rules on them through the gateway, and the agent then carries out what was approved. What is open:
 
-- *A live approval has not been run in this repository.* The gateway's rules are covered by its test suite, and the listing and resume steps ran against the live stack, but the approve step was last exercised only in tests.
+- *One live approval has been made, and no live rejection.* A person approved one onboarding ticket and the agent carried it out. Rejection, and the refusal of a ruling from the wrong role or from the proposer, have been exercised only in the test suite.
 - *Approvers are registered accounts with API tokens*, used through `scripts/approve.ps1`. Mapping groups from an identity provider to approver roles, and letting an approver rule from a signed-in session or a chat or ticketing tool, is not built.
 - *No expiry or reminders.* An escalation waits for ever.
 - *One approver is enough.* There is no rule requiring two people for larger actions.
@@ -77,7 +78,13 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R9b. Evidence is supplied by the agent.** The gateway checks the evidence SQL an agent attaches; it does not obtain that SQL itself. An honest agent sends the SQL its answer came from. Binding a proposal to an answer the gateway itself saw pass through would close this, and is not built.
 
-**R9d. A repeated proposal is not recognised.** Run the marketing agent twice in a day and the same $4,357 shift is proposed, allowed and "carried out" twice. This happened here. The daily total and daily count are what eventually stop it: the onboarding agent's second run of the day was sent to a human on the daily count. A declared rule such as "once per source and target per day", and an idempotency key on outcomes, are not built. Until they are, an agent on a schedule must keep its own record of what it has already proposed.
+**R9d. Repeats are recognised, within limits.** The same action on the same target is now decided once (see the table above). What that does not cover:
+
+- *Per agent identity.* Two different agents proposing the same shift are not recognised as a repeat of each other.
+- *The target is compared as text.* `duplicate.same` should name ids and codes. `CMP-1005` and `cmp-1005 ` match; two spellings of a free-text name do not.
+- *A repeat of a waiting request keeps the first proposal's numbers.* If the backlog has grown from 11 to 14 since, the approver still sees 11. The repeat itself is in the audit log, and the ledger counts how often it was asked for.
+- *A crash between authorisation and execution blocks a retry for the window.* An action that was authorised with no outcome reported counts as done. Reporting `failed` releases it.
+- *Daily totals are still counted in memory* (R6), unlike repeats, which are read from the ledger and survive a restart.
 
 **R9c. Actions are simulated.** Both sample workflows "carry out" an action by writing a line to a file. No system of record has been changed by this project.
 

@@ -7,7 +7,9 @@
                      human approver. ``--resume`` carries out what was approved.
 
 An agent holds no thresholds and makes no approval decisions itself: the gateway
-decides, from policies/*.yaml. "Carrying out" an action here appends to
+decides, from policies/*.yaml. It also holds no memory of what it proposed
+before: the gateway recognises a repeat and answers with the earlier decision,
+so running an agent twice never does a thing twice. "Carrying out" an action here appends to
 var/agent/executed_actions.jsonl - a stand-in for a real system's API, so the
 demo cannot change anything - and reports the outcome back to the ledger.
 
@@ -276,8 +278,12 @@ def main(agent: ModuleType) -> int:
         if decision["decision"] == "AUTO_EXECUTE":
             carry_out(agent, gateway, decision["decision_id"], action, params)
             print(f"    -> executed ({agent.EXECUTION}; see var/agent/executed_actions.jsonl)")
+        elif decision["decision"] == "ESCALATE" and decision.get("repeat_of"):
+            print("    -> [Tier 3] already in the decision ledger; no second request raised")
         elif decision["decision"] == "ESCALATE":
             print(f"    -> [Tier 3] waiting for {decision.get('escalate_to')} in the decision ledger")
+        elif decision.get("repeat_of"):
+            print("    -> a repeat; nothing done")
         else:
             print("    -> denied; nothing done")
 

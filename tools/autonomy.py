@@ -46,6 +46,9 @@ def show_scorecard(records: list[dict], as_json: bool) -> int:
         print(f"  human rulings:  approved {c['approved']}   rejected {c['rejected']}   still pending {c['pending']}"
               f"   (approval rate {pct(c['approval_rate'])})")
         print(f"  carried out:    executed {c['executed']}   failed {c['failed']}")
+        if c["repeats_refused"] or c["repeats_folded"]:
+            print(f"  proposed again: {c['repeats_folded']} answered with the request already waiting"
+                  f"   {c['repeats_refused']} refused as already carried out or rejected (counted in denied)")
         if c["shadowed"]:
             print(f"  shadow mode:    policy would have let {c['shadowed']} run unattended; approvers approved "
                   f"{c['shadow_approved']} and rejected {c['shadow_rejected']} of those ruled on "
@@ -69,8 +72,10 @@ def show_replay(records: list[dict], policy_dir: str, as_json: bool) -> int:
             for decision_id in wider["rejected_ids"]:
                 print(f"    !! {decision_id} was REJECTED by a human and would have run under this policy")
         print(f"  would newly go to a human:  {r['newly_escalated']}")
+        if r["newly_refused"]:
+            print(f"  would now be refused:       {r['newly_refused']}  (a repeat of an earlier decision, or no longer valid)")
         if r["other_changes"]:
-            print(f"  other changes (to or from DENY): {r['other_changes']}")
+            print(f"  other changes: {r['other_changes']}")
     return 0
 
 

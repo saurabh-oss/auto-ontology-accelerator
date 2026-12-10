@@ -90,7 +90,7 @@ sequenceDiagram
   G->>O: forwarded if identity and budget pass
   O-->>A: answer, SQL, rows
   A->>G: POST /policy/evaluate {action, params, evidence_sql}
-  Note over G: limits from policies/*.yaml<br/>evidence checked against pack guards<br/>proposal recorded in the ledger
+  Note over G: a repeat is answered with the earlier decision<br/>limits from policies/*.yaml<br/>evidence checked against pack guards<br/>proposal recorded in the ledger
   alt inside every limit, mode enforce
     G-->>A: AUTO_EXECUTE
     A->>A: carry out the action
@@ -112,6 +112,7 @@ Rules the gateway enforces on the ledger:
 - Only an identity holding one of the action's `approver_roles` may rule on an escalation. A policy file is rejected if a role appears in both `allowed_roles` and `approver_roles`.
 - Nobody may approve their own proposal.
 - A decision can be ruled on once. Only the proposer may report its outcome, and only for a decision that was auto-executed or approved.
+- The same action on the same target is decided once. While the first proposal waits for a human, or is approved and not yet carried out, proposing it again returns the first decision and adds nothing to the approver's queue. For a declared number of hours after it was carried out or rejected, proposing it again is refused. A proposal that was denied, or whose execution failed, does not count.
 - A caller sees its own proposals and the ones it may approve. Nothing else.
 
 In this repository the approver is a person at a command line (`scripts\approve.ps1`), and "carry out" writes a line to a file. Both are stand-ins. See [what to replace](#what-to-replace-for-real-use).
@@ -152,6 +153,9 @@ onboarding_queue_escalation:
   daily_count:
     max: 3
     message: "Would be autonomous ticket {value:g} today; the daily limit is {limit:g}."
+  duplicate:
+    same: [system]
+    within_hours: 24
   evidence: {required: true, certified: true}
 ```
 
@@ -164,15 +168,34 @@ onboarding_queue_escalation:
 | `deny_if` | Combinations that are never valid. `differ: [a, b]` requires two fields to differ. `not_above: [a, b]` refuses `a` greater than `b`. |
 | `auto_execute` | Limits inside which the agent may act alone. Each tests one `field`, or `ratio_pct: [a, b]` (a as a percentage of b), against `max`, `min` or `equals`. Outside any limit the proposal is `ESCALATE`, with that limit's message. |
 | `daily_total`, `daily_count` | A cap on the sum of one field, or on the number of actions, that one agent may run unattended in a UTC day. |
+| `duplicate` | `same`: the fields that identify the target, so the gateway can tell that two proposals are the same action on the same thing. `within_hours`: how long after it was carried out or rejected a repeat is refused. Name ids and codes, not free text. |
 | `evidence` | `required`: the proposal must carry `evidence_sql`. `certified`: that SQL must apply the `guards` of every pack table it reads. |
 | `example` | A proposal that must be auto-executed. |
-| `scenarios` | Changes to the example (`change`, `remove`, `repeat`, `role`) and the decision each must get (`expect`, and optionally a `reason` fragment). |
+| `scenarios` | Changes to the example (`change`, `remove`, `role`) and the decision each must get (`expect`, and optionally a `reason` fragment). A scenario may propose more than once: `before` lists changes proposed first, `repeat` proposes the scenario itself several times, and `after_hours` makes the last proposal that much later. |
 
-`scripts\verify_policies.ps1` runs every example and scenario through the gateway's own engine. It fails if an action has no escalated scenario, no denied scenario, or a limit that no scenario trips. A threshold nothing exercises is a threshold nobody has seen work.
+`scripts\verify_policies.ps1` runs every example and scenario through the gateway's own engine. It fails if an action has no escalated scenario, no denied scenario, no `duplicate` rule, or a limit that no scenario trips. A threshold nothing exercises is a threshold nobody has seen work.
 
 A malformed policy does not fail open: the gateway answers `DENY` for that action and says why.
 
 The agent must not split or reshape an action to get under a limit. The daily caps exist so that splitting does not work either.
+
+An agent on a schedule proposes the same thing every time it runs, for as long as the problem it sees is still there. It does not need to remember what it proposed: the gateway reads its own ledger. This is what the onboarding agent's second run of the day looks like:
+
+```text
+  onboarding_queue_escalation: IDP  11 overdue task(s)
+    decision:  ESCALATE  (id a2d73622-..., policy bd90e7956fff756e)
+      - Already proposed: decision a2d73622 for the same system IDP has been waiting for a human since 2026-12-10T19:48:01Z. No new request was raised.
+    -> [Tier 3] already in the decision ledger; no second request raised
+```
+
+And after a person approved the ticket for the HR system and the agent carried it out:
+
+```text
+  onboarding_queue_escalation: HRIS  2 overdue task(s)
+    decision:  DENY  (id f5e5c260-..., policy bd90e7956fff756e)
+      - Already decided: decision 82f04982 for the same system HRIS was carried out at 2026-12-10T19:44:52Z. The same action on the same target is decided once in 24 hours.
+    -> a repeat; nothing done
+```
 
 ## Earning autonomy
 
@@ -217,7 +240,7 @@ The onboarding workflow was added after the marketing one, as a test of this lis
 
 1. **Name the decision and its owner.** One sentence: "Which systems are holding up new hires, and which backlogs need their owner's attention?" If nobody owns the decision, stop here.
 2. **Certify the numbers.** Add each KPI the decision needs to a pack in `semantic-packs/` as complete SQL, with its golden value and at least one tempting wrong query. If a convention is a filter that must always apply, add it under `guards:`. Run `scripts\verify_packs.ps1`.
-3. **Declare the action.** Add it to a file in `policies/` with the owner: fields, limits, approver roles, an example and scenarios. Start with `mode: shadow`. Run `scripts\verify_policies.ps1`.
+3. **Declare the action.** Add it to a file in `policies/` with the owner: fields, limits, what makes two proposals the same (`duplicate`), approver roles, an example and scenarios. Start with `mode: shadow`. Run `scripts\verify_policies.ps1`.
 4. **Write the agent.** A module in `agents/` that defines the items in the table below. The shared loop in [`agents/runtime.py`](../agents/runtime.py) does the rest: identity, evidence, proposing, carrying out, reporting outcomes, resuming after approval.
 5. **Write the contract.** A file in `workflows/` naming the agent and approver identities, the KPIs, the actions and the rehearsal. Run `scripts\verify_workflows.ps1`.
 6. **Provision identities.** `scripts\bootstrap.ps1` reads the contracts, creates a non-admin account for every identity that does not exist, and registers each with the gateway under its role.
@@ -241,7 +264,7 @@ Your agent does not have to use this runtime, or Python. The contract with the g
 
 | Call | Who | Purpose |
 | --- | --- | --- |
-| `POST /policy/evaluate` `{action, params}` | agent | Get a decision. `params.evidence_sql` carries the SQL. The proposal is recorded. |
+| `POST /policy/evaluate` `{action, params}` | agent | Get a decision. `params.evidence_sql` carries the SQL. The proposal is recorded. If it repeats an earlier one, the answer names it in `repeat_of`, and carry out nothing unless the decision is `AUTO_EXECUTE`. |
 | `GET /decisions?status=pending` | agent or approver | Own proposals, or those the caller may approve. Also `GET /decisions/{id}`. |
 | `POST /decisions/{id}/resolve` `{verdict, note}` | approver | `approve` or `reject` an escalation. |
 | `POST /decisions/{id}/outcome` `{status, detail}` | agent | Report `executed` or `failed`. |
@@ -286,6 +309,6 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 - The evidence check is textual. It confirms that required filters appear in the SQL. It does not prove the SQL computes the certified metric: a reworded time window passes (GAPS, R1).
 - `evidence_sql` is supplied by the agent. An honest agent sends the SQL its answer came from. The check catches drift, not a dishonest agent.
 - Answers from a model vary between runs. The rehearsal uses certified SQL for that reason, so it tests the logic and the policy, not the model.
-- A repeated proposal is not recognised as a repeat. Only the daily caps limit it (GAPS, R9d).
+- A repeat is recognised per agent identity and by comparing the declared target fields as text. A repeat of a waiting request keeps the first proposal's numbers (GAPS, R9d).
 - One gateway process holds the ledger and the daily counters.
 - Both worked actions are simulated. Nothing here has changed a real system.

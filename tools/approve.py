@@ -47,6 +47,8 @@ def describe(d: dict[str, Any]) -> str:
              f"          {shown}",
              f"          why: {d['params'].get('rationale', '')}"]
     lines += [f"          - {reason}" for reason in d["reasons"]]
+    if d.get("repeats"):
+        lines.append(f"          proposed again {d['repeats']} time(s), last at {d.get('last_repeated')}; still one request")
     return "\n".join(lines)
 
 

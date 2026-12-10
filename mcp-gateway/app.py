@@ -46,7 +46,7 @@ from guardrails import (
     redact,
 )
 from ledger import DecisionLedger, LedgerError
-from policy import PolicyEngine
+from policy import ESCALATE, PolicyEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("aoa.gateway")
@@ -337,16 +337,26 @@ def create_app(
                 "/policy/evaluate", caller,
             )
         params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
-        decision = app.state.policy.evaluate(caller.identity, caller.role, payload["action"], params)
+        # What this identity has proposed before, so a repeat is recognised. The
+        # ledger is the memory: it survives a restart and an agent cannot edit it.
+        earlier = app.state.ledger.records(
+            lambda r: r["action"] == payload["action"] and r["proposed_by"].lower() == caller.identity.lower()
+        )
+        decision = app.state.policy.evaluate(caller.identity, caller.role, payload["action"], params, earlier=earlier)
         # Recorded so an approver can see what was proposed; evidence SQL may
         # quote literals, so it goes through the same redaction as responses.
         recorded = json.loads(redact(json.dumps(params, default=str).encode()).decode())
-        app.state.ledger.propose(decision, caller.identity, caller.role, recorded)
+        if decision.repeat_of and decision.decision == ESCALATE:
+            # The first request is still open: answer with it instead of queueing a second one.
+            decision.decision_id = decision.repeat_of
+            app.state.ledger.repeated(decision.repeat_of)
+        else:
+            app.state.ledger.propose(decision, caller.identity, caller.role, recorded)
         app.state.audit.write(
             request_id=request.state.request_id, route="/policy/evaluate", method="POST", identity=caller.identity,
             role=caller.role, decision=decision.decision, action=decision.action, decision_id=decision.decision_id,
             reasons=decision.reasons, policy_version=decision.policy_version, mode=decision.mode,
-            would_have=decision.would_have, params=recorded,
+            would_have=decision.would_have, repeat_of=decision.repeat_of, params=recorded,
         )
         return JSONResponse(decision.as_dict(), headers={"x-aoa-request-id": request.state.request_id})
 
