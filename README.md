@@ -12,7 +12,7 @@ Each agentic workflow is described by one small **contract** that ties these tog
 
 Auto Ontology itself is wrapped unmodified. It builds the semantic layer over your databases and answers questions through it. This repository adds a guardrail gateway in front of it, the tested KPI packs, and the decision layer described above.
 
-**[Project website](https://saurabh-oss.github.io/auto-ontology-accelerator/)** — interactive walkthrough of the traps, the gateway's checks, the policy tiers and a workflow contract.
+**[Project website](https://saurabh-oss.github.io/auto-ontology-accelerator/)** — starts from what an ontology is, shows why this is called an accelerator, and plays two use cases back from real runs, before the gateway's checks, the policy tiers and a workflow contract.
 
 [![The project website, with a live view of a request passing the gateway's five checks](docs/images/site-hero.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/)
 
@@ -23,7 +23,9 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | Understand ontologies, Auto Ontology and this project from scratch | [`docs/CONCEPTS.md`](docs/CONCEPTS.md) |
 | Build a governed agentic workflow of your own | [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md) |
 | Plan this on Databricks with Unity Catalog, Snowflake, BigQuery or others | [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) |
+| See two use cases played back, step by step | [the website](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases), or [below](#two-worked-use-cases) |
 | Demonstrate it to someone, step by step | [`docs/DEMO.md`](docs/DEMO.md) |
+| Make an explainer video from real captures | [`video-kit/README.md`](video-kit/README.md) |
 | See how the parts fit and what is trusted | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | Know what is not done | [`docs/GAPS.md`](docs/GAPS.md) |
 
@@ -55,6 +57,45 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | **Exposure** | Backend ports published without authentication; fixed host ports | Backend ports closed, everything on loopback, free ports picked automatically, read-only source access |
 | **Data to learn on** | A sample sales database | A generated marketing and employee-experience warehouse (about 24,000 rows) with the traps real warehouses have: join fan-out, double-counted revenue, forecast mixed with actuals, PII, derived statuses |
 | **Setup** | Manual `.env`, separate sample-data repo | Three commands on Windows |
+
+## Why it is called an accelerator
+
+You can run NVIDIA Auto Ontology on its own, and you should: it drafts the glossary and answers questions with the SQL shown. This project covers the stretch that comes next, when an answer is about to become an action inside a company. That stretch is much the same for every team, so it is built here once, tested, and written down. That is what it accelerates.
+
+| Stretch | On your own | Here | Evidence |
+| --- | --- | --- | --- |
+| A running stack | Write the environment file by hand, fetch sample data from a second repository, free up fixed ports | Four commands: upstream cloned at a pinned commit, every secret generated, busy ports moved | Verified on a machine with ports 3000, 5432 and 8080 taken |
+| A first ontology on a free key | Parallel model calls exhaust a free-tier key within seconds, and compilation fails | A model gate paces every call and waits instead of failing | Compilation failed, then took about 13 minutes |
+| Numbers you can stand behind | Certify a query in the interface, and find out later if the data shifted under it | KPI packs in version control: SQL, a golden value, and the wrong queries it must not be confused with | 13 KPIs and 6 traps, checked on every change with no model |
+| Agents with names and budgets | A backend that trusts a header saying who the caller is, and two roles | A gateway that verifies who is calling, keeps admin accounts out of agent traffic, and counts each identity's calls | 64 gateway tests, plus live probes |
+| From answers to actions | Auto Ontology is read-only by design; anything that acts is yours to write and defend | Actions declared in YAML, decided by a policy engine, approved in a ledger, started in shadow mode, decided once | 3 actions and 33 checks; every limit tripped by a scenario |
+| The second workflow, and the tenth | Each new agent is a new integration and a new security review | A workflow is four files a business owner can read; the gateway does not change | The onboarding workflow was added this way after the marketing one |
+| A plan for your own platform | Work out where this sits beside your catalog and metric layer | An [adoption plan](docs/ENTERPRISE_ADOPTION.md) with a reference path for Databricks, every claim labelled | Written and labelled. Nothing has been run on Databricks |
+
+"Accelerator" means the road is shorter, not that it is finished: this is a proof of concept on one machine with simulated actions. [`docs/GAPS.md`](docs/GAPS.md) lists what is open.
+
+[![What Auto Ontology gives you on its own, beside the seven things still to build before an agent may act](docs/images/site-why.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#why)
+
+## Two worked use cases
+
+Both were run from start to finish on 10 December 2026. The website [plays them back](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases) step by step, using the output those runs printed; [`docs/DEMO.md`](docs/DEMO.md) is the same material as a script for presenting it, and [`video-kit/`](video-kit/README.md) holds the captures.
+
+**1. An onboarding agent that has to earn its autonomy** (agents acting across HR, IT, identity and learning systems). The agent finds four systems with overdue onboarding tasks and proposes one priority ticket for each. The limits are the People Operations owner's, in a file. The action is in shadow mode, so every proposal waits for a person; one was approved and carried out, one rejected. Run again, the agent raises nothing twice. The record so far is two rulings with 50% agreement, which is far too little to widen anything on.
+
+[![The onboarding use case on the website: a diagram of the systems, gateway, agent and approver, and the first of six steps replayed from a real run](docs/images/site-usecase-employee.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#uc-employee)
+
+Real: identity checks, policy decisions, approvals, repeat recognition, the ledger, the tested definitions. Simulated: the four systems (synthetic data) and the ticket itself (a line in a file). Not built: connections to Workday or ServiceNow.
+
+**2. Beside a semantic layer on Databricks** (the step before a metric layer, and the step after). Auto Ontology drafts meanings for tables nobody has modelled. The KPI packs give each definition a test. An agent's proposal is then checked against that definition: a $2,000 shift inside every limit is still sent to a person because its SQL dropped the closed-won filter.
+
+[![The semantic-layer use case on the website: people and agents reach Auto Ontology through the gateway, with Unity Catalog, metric views and gold tables on the Databricks side](docs/images/site-usecase-semantic.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#uc-semantic)
+
+Two things those runs showed, which the website shows too:
+
+- **A live chat answer was fluent and half right.** Asked for the campaigns with the highest ROAS and the ones over their budget cap, it took 86 seconds, kept the certified filters and got the ROAS figures right. Its budget column was zero on every row (the top campaign has used 83.4% of its cap), and the one campaign over its cap, CMP-1016 at 117.4%, was cut off by `LIMIT 10`. The check is in [`video-kit/semantic-layer/terminal/b08-chat-answer-check.txt`](video-kit/semantic-layer/terminal/b08-chat-answer-check.txt).
+- **The evidence check is textual.** In a live run a model kept every certified filter and changed the comparison period, reporting an earlier ROAS of 2.26 where the certified figure is 4.05, and a $4,276.77 shift ran unattended ($4,357.08 on certified SQL). The written limits still stopped the $29,117.01 shift. This is open item R1 in [`docs/GAPS.md`](docs/GAPS.md).
+
+Real: the tested definitions, the evidence check, the identity checks, and Auto Ontology answering on PostgreSQL. Not run: anything on a Databricks workspace, including a pack that calls a metric view; the files in [`video-kit/semantic-layer/sketch/`](video-kit/semantic-layer/sketch/) are sketches written from Databricks' documentation.
 
 ## How it fits together
 
@@ -102,12 +143,14 @@ The [project website](https://saurabh-oss.github.io/auto-ontology-accelerator/) 
 | **Architecture.** One door in, read-only all the way down | **The gateway.** A spoofed identity is refused |
 | [![A workflow contract shown part by part: the certified KPI and its guard rule, with who checks it and who owns it](docs/images/site-workflows.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#workflows) | [![Four recorded proposals in shadow mode: one escalated on a real limit, three that policy would have allowed but a person still decides](docs/images/site-autonomy.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#workflows) |
 | **Workflow contracts.** Meaning, authority, identity, rehearsal | **Earning autonomy.** Shadow mode, then replay a candidate policy |
+| [![A screen of NVIDIA Auto Ontology showing a table with abbreviated column names, with tabs for the glossary, a term, the graph and a chat answer](docs/images/site-ontology-ui.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#shots) | [![Seven numbered stretches of work, each comparing doing it on your own with what this project supplies and the evidence](docs/images/site-road.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#road) |
+| **Auto Ontology on this data.** Five of its own screens | **The road it shortens.** Seven stretches, with evidence |
 
 [![The policy simulator: a proposed budget shift of $4,357 is within every autonomous bound and is auto-executed](docs/images/site-policy.png)](https://saurabh-oss.github.io/auto-ontology-accelerator/#policy)
 
 **Policy as tested code.** The agent proposes; limits in a file decide, and scenarios prove the limits.
 
-The pictures are generated from `site/` by `.\scripts\site_screenshots.ps1`.
+The pictures are generated from `site/` by `.\scripts\site_screenshots.ps1`. The terminal output and file excerpts in the two use cases are copied line for line from the captures in `video-kit/` by [`tools/site_tour_data.py`](tools/site_tour_data.py).
 
 ## Quickstart (Windows 10/11)
 
@@ -356,7 +399,7 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Workflow contracts are consistent and rehearse as stated | Verified | `verify_workflows.ps1`: 2 contracts, 6 rehearsal steps, on certified SQL with the gateway's own policy engine |
 | A second workflow from files alone | Verified | the onboarding workflow is a KPI, a policy file, an agent module and a contract; no gateway code names either workflow or its actions |
 | Propose, decide and record through the live gateway | Verified | marketing: one `AUTO_EXECUTE` ($4,357.08, carried out, outcome recorded) and one `ESCALATE` ($29,117.01). Onboarding, in shadow mode: four `ESCALATE`, three of which policy would have allowed |
-| Approve, then carry out | Verified | one live approval: a person approved the onboarding ticket for the HR system with `approve.ps1` (decision `82f04982`), and `run_agent.ps1 -Workflow onboarding_unblocker -Resume` carried it out and recorded the outcome. A live rejection has not been made; the rules (approver role, no self-approval, one ruling, proposer-only outcome) are covered by the test suite |
+| Approve, then carry out | Verified | one live approval: a person approved the onboarding ticket for the HR system with `approve.ps1` (decision `82f04982`), and `run_agent.ps1 -Workflow onboarding_unblocker -Resume` carried it out and recorded the outcome. A rejection was made in the 10 December rehearsal, on a second copy of the gateway with its own ledger ([`video-kit/shared/rehearsal-record/`](video-kit/shared/rehearsal-record/)); the rules (approver role, no self-approval, one ruling, proposer-only outcome) are covered by the test suite |
 | A repeated proposal is decided once | Verified | live, by running both agents again: the $4,357 shift already carried out was refused, the ticket already carried out was refused, and every proposal still waiting for a human was answered with the existing request instead of a new one. The earlier double execution is recorded in [GAPS](docs/GAPS.md) |
 | Scorecard and policy replay on the recorded ledger | Verified | `autonomy.ps1` on six live proposals; a candidate policy with a wider limit released one escalation and pushed another to a human through the daily count |
 | Model gate on a free key | Verified | 7 tests; live: about 200 model calls during ingest and compilation, every rate-limit refusal absorbed, none returned to upstream |
@@ -364,9 +407,10 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Semantic compilation | Verified | about 13 minutes on the free tier: 8 terms, 7 inferred joins, 57 column descriptions |
 | KPI packs registered in the ontology | Verified | 13 of 13 attached to the term for their table, all passing upstream's SQL validation; conventions published as a custom prompt |
 | Question answering through the gateway | Verified | both workflow agents in `ontology` mode, each as its own non-admin identity. Marketing: both planted incidents found, findings identical to the certified SQL, one `AUTO_EXECUTE` and one `ESCALATE`. Onboarding: the four backlog rows identical to the certified SQL, and the generated SQL passed the evidence guards |
+| Auto Ontology's own screens on this data, and a chat question | Captured with a headless browser | glossary, term, graph, table and chat pages on 10 December 2026 ([`video-kit/shared/ui/`](video-kit/shared/ui/)). The chat answer took 86 seconds; its SQL carried the certified filters and its ROAS figures matched, but its budget column was zero on every row and it left out the one campaign over its cap |
 | MCP through the gateway with OAuth sign-in | Verified with a scripted client | [`tools/mcp_smoke.py`](tools/mcp_smoke.py): discovery, registration, PKCE, `tools/list`, `check_readiness` reports ready. Desktop clients not yet tried |
 
-Answers are produced by a model and are not deterministic. Before the conventions prompt existed, one run dropped the closed-won filter and overstated ROAS; another measured a different time window. The evidence guards exist because of the first; the second is an open item in [`docs/GAPS.md`](docs/GAPS.md).
+Answers are produced by a model and are not deterministic. Before the conventions prompt existed, one run dropped the closed-won filter and overstated ROAS; another measured a different time window, and a full live run on 10 December 2026 did so again (an earlier ROAS of 2.26 where the certified figure is 4.05, in a run that took 5 minutes 41 seconds). The evidence guards exist because of the first; the second is an open item in [`docs/GAPS.md`](docs/GAPS.md).
 
 ## Repository layout
 
@@ -383,9 +427,10 @@ auto-ontology-accelerator/
 ├── mcp-gateway/                     guardrail gateway, policy engine and decision ledger (FastAPI), and tests
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          shared agent loop and the two sample workflow agents
-├── tools/                           pack, policy and workflow verifiers, approvals, autonomy report, bootstrap
+├── tools/                           pack, policy and workflow verifiers, approvals, autonomy report, bootstrap, site_tour_data
 ├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
+├── video-kit/                       captures from real runs, two video scripts, and the tools that rendered them
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
 ```
 

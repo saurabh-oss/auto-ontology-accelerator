@@ -14,6 +14,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="tour.css">
 </head>
 <body>
 <div class="progress" aria-hidden="true"><span id="progress"></span></div>
@@ -25,9 +26,9 @@
   </a>
   <nav aria-label="Sections">
     <a href="#basics">Start here</a>
-    <a href="#problem">Problem</a>
+    <a href="#why">Why</a>
+    <a href="#usecases">Use cases</a>
     <a href="#architecture">Architecture</a>
-    <a href="#gateway">Gateway</a>
     <a href="#policy">Policy</a>
     <a href="#workflows">Workflows</a>
     <a href="#quickstart">Quickstart</a>
@@ -44,6 +45,7 @@
 <section class="hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="grid-fade" aria-hidden="true"></div>
+  <canvas class="hero-net" id="hero-net" aria-hidden="true"></canvas>
   <div class="wrap hero-grid">
     <div class="hero-copy">
       <p class="eyebrow"><span class="dot"></span>The decision layer for enterprise agents · open source</p>
@@ -51,7 +53,7 @@
       <p class="lede">Built on <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a>, for teams whose agents have to act and not only answer. An action must rest on a certified number, stay inside limits the business owner wrote and tested, and earn the right to run unattended from a record of human rulings. New to ontologies? <a href="#basics">Start here</a>.</p>
       <div class="cta">
         <a class="btn btn-accent" href="#quickstart">Run it in 4 commands <span aria-hidden="true">→</span></a>
-        <a class="btn btn-ghost" href="#workflows">See a workflow contract</a>
+        <a class="btn btn-ghost" href="#usecases">See two use cases, run end to end</a>
       </div>
       <ul class="stats" aria-label="Project facts">
         <li><b data-count="13">13</b><span>certified KPIs, each with a golden value</span></li>
@@ -66,7 +68,15 @@
       <p class="caption">Live loop: real responses from the gateway's test run.</p>
     </div>
   </div>
+  <a class="scroll-cue" href="#basics" aria-label="Scroll to the introduction"><span></span></a>
 </section>
+
+<!-- ============================ WORD BAND ============================ -->
+<div class="wordband" id="wordband" aria-hidden="true">
+  <p class="wordband-label"><span>What the database says</span><i></i><span>What the business means</span></p>
+  <div class="wordband-row" data-row="0"></div>
+  <div class="wordband-row" data-row="1"></div>
+</div>
 
 <!-- ============================ BASICS ============================ -->
 <section class="section section-tint" id="basics">
@@ -179,6 +189,19 @@
       <li><b data-count="13">13</b><span>minutes, on a free API key</span></li>
     </ul>
 
+    <div class="sub-head reveal">
+      <h3>What that looks like on this project's data</h3>
+      <p>These are screens of NVIDIA Auto Ontology itself, exactly as published, after it read the sample warehouse. Nothing here was written by hand.</p>
+    </div>
+    <div class="shots reveal" id="shots">
+      <div class="shots-tabs" role="tablist" aria-label="Screens of NVIDIA Auto Ontology"></div>
+      <div class="browser tilt">
+        <div class="browser-bar"><i></i><i></i><i></i><span class="browser-url">localhost · NVIDIA Auto Ontology</span><span class="browser-timer" aria-hidden="true"><b></b></span></div>
+        <div class="browser-view" id="shots-view"></div>
+      </div>
+      <p class="shots-note" id="shots-note" aria-live="polite"></p>
+    </div>
+
     <!-- 3 · this project -->
     <div class="primer primer-single">
       <div class="primer-copy reveal">
@@ -229,11 +252,123 @@
   </div>
 </section>
 
-<!-- ============================ FEATURES ============================ -->
-<section class="section section-tint" id="adds">
+<!-- ============================ WHY AN ACCELERATOR ============================ -->
+<section class="section section-tint" id="why">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">02 · What it adds</p>
+      <p class="kicker">02 · Why an accelerator</p>
+      <h2>Auto Ontology answers questions. This gets you to agents that may act.</h2>
+      <p>You can run NVIDIA Auto Ontology on its own, and you should: it drafts the glossary and answers questions with the SQL shown. This project covers the stretch that comes next, when an answer is about to become an action inside a company. That stretch is the same for every team, so it is built here once, tested, and written down. That is what it accelerates.</p>
+    </header>
+
+    <div class="versus reveal" id="versus">
+      <div class="versus-col versus-have">
+        <span class="tag tag-good">NVIDIA Auto Ontology, on its own</span>
+        <h3>What you already get</h3>
+        <ul>
+          <li>Reads your catalog and drafts business terms, column meanings and joins</li>
+          <li>Answers questions in plain language, and shows the SQL</li>
+          <li>A web interface where experts review and certify</li>
+          <li>A server that AI clients can connect to</li>
+          <li>Flags columns that hold personal data</li>
+        </ul>
+        <p class="versus-foot">Open source, from NVIDIA. Used here exactly as published.</p>
+      </div>
+      <div class="versus-mid" aria-hidden="true"><span>then an agent<br>wants to act</span></div>
+      <div class="versus-col versus-need">
+        <span class="tag tag-warn">Still yours to build, without this project</span>
+        <h3>Seven questions before an agent may act</h3>
+        <ul class="qa" id="qa">
+          <li><button type="button"><span class="q">Who is really calling?</span><span class="a">A gateway that only passes a request whose declared identity matches a verified credential.</span></button></li>
+          <li><button type="button"><span class="q">Is this the certified number?</span><span class="a">KPI packs with golden values and traps, and a check on the SQL behind every action.</span></button></li>
+          <li><button type="button"><span class="q">What may it do on its own?</span><span class="a">Limits the business owner writes in YAML, each one tripped by a test scenario.</span></button></li>
+          <li><button type="button"><span class="q">Who approves the rest?</span><span class="a">A decision ledger with named approver roles. Nothing approves its own proposal.</span></button></li>
+          <li><button type="button"><span class="q">What happened, and why?</span><span class="a">Every proposal, ruling and outcome is recorded, and a new limit can be replayed against it.</span></button></li>
+          <li><button type="button"><span class="q">Will it finish on my API key?</span><span class="a">A model gate paces every call under the provider's quota and waits out refusals.</span></button></li>
+          <li><button type="button"><span class="q">What do I practise on?</span><span class="a">A generated warehouse with the traps real ones have, and incidents planted for agents to find.</span></button></li>
+        </ul>
+        <p class="versus-foot">Tap a question to switch between it and what this project supplies.</p>
+      </div>
+    </div>
+
+    <div class="sub-head reveal">
+      <h3>The road it shortens</h3>
+      <p>Seven stretches between cloning Auto Ontology and trusting an agent with a decision. For each: what it takes on your own, what is here instead, and the evidence that it works.</p>
+    </div>
+    <ol class="road" id="road">
+      <li class="road-stop">
+        <span class="road-no">1</span>
+        <div class="road-card">
+          <h4>A running stack</h4>
+          <p class="road-without"><b>On your own</b> Write the environment file by hand, fetch sample data from a second repository, and free up fixed ports.</p>
+          <p class="road-with"><b>Here</b> Four commands. Upstream is cloned at a pinned commit, every secret is generated, busy ports are moved, and nothing but the web UI and the gateway is published.</p>
+          <p class="road-proof">Verified on a machine with ports 3000, 5432 and 8080 already taken</p>
+        </div>
+      </li>
+      <li class="road-stop">
+        <span class="road-no">2</span>
+        <div class="road-card">
+          <h4>A first ontology on a free key</h4>
+          <p class="road-without"><b>On your own</b> Parallel model calls exhaust a free-tier key within seconds, and compilation fails.</p>
+          <p class="road-with"><b>Here</b> A model gate shares one budget across the stack, paces every call and waits instead of failing.</p>
+          <p class="road-proof">Compilation: failed, then 13 minutes · personal-data columns classified: 0, then 63 of 64</p>
+        </div>
+      </li>
+      <li class="road-stop">
+        <span class="road-no">3</span>
+        <div class="road-card">
+          <h4>Numbers you can stand behind</h4>
+          <p class="road-without"><b>On your own</b> Certify a query in the interface, and find out later if the data shifted under it.</p>
+          <p class="road-with"><b>Here</b> KPI packs in version control: complete SQL, a golden value, and the wrong-but-tempting queries the metric must not be confused with.</p>
+          <p class="road-proof">13 KPIs and 6 traps, checked on every change with no model involved</p>
+        </div>
+      </li>
+      <li class="road-stop">
+        <span class="road-no">4</span>
+        <div class="road-card">
+          <h4>Agents with names and budgets</h4>
+          <p class="road-without"><b>On your own</b> A backend that trusts a header saying who the caller is, and two roles: admin and viewer.</p>
+          <p class="road-with"><b>Here</b> A gateway that verifies who is calling, never lets an admin account carry agent traffic, and counts each identity's calls.</p>
+          <p class="road-proof">64 gateway tests · anonymous and spoofed callers refused in live probes</p>
+        </div>
+      </li>
+      <li class="road-stop">
+        <span class="road-no">5</span>
+        <div class="road-card">
+          <h4>From answers to actions</h4>
+          <p class="road-without"><b>On your own</b> Auto Ontology is read-only by design. Anything that acts is yours to write, review and defend.</p>
+          <p class="road-with"><b>Here</b> Actions declared in YAML, decided by a policy engine, approved in a ledger, started in shadow mode, and decided once however often the agent runs.</p>
+          <p class="road-proof">3 actions, 33 checks · every limit tripped by a scenario</p>
+        </div>
+      </li>
+      <li class="road-stop">
+        <span class="road-no">6</span>
+        <div class="road-card">
+          <h4>The second workflow, and the tenth</h4>
+          <p class="road-without"><b>On your own</b> Each new agent is a new integration and a new security review.</p>
+          <p class="road-with"><b>Here</b> A workflow is four files a business owner can read: a definition, a policy, a small agent and a contract. The gateway does not change.</p>
+          <p class="road-proof">The onboarding workflow was added this way after the marketing one</p>
+        </div>
+      </li>
+      <li class="road-stop">
+        <span class="road-no">7</span>
+        <div class="road-card">
+          <h4>A plan for your own platform</h4>
+          <p class="road-without"><b>On your own</b> Work out where this sits beside your catalog and your metric layer.</p>
+          <p class="road-with"><b>Here</b> An adoption plan with a reference path for Databricks, where every claim is labelled: verified here, verified upstream, or still to build.</p>
+          <p class="road-proof road-proof-warn">Written and labelled. Nothing has been run on Databricks</p>
+        </div>
+      </li>
+    </ol>
+    <p class="aside reveal">"Accelerator" means the road is shorter, not that it is finished. This is a proof of concept on one machine with simulated actions. <a href="#status">What is still open</a> is listed as plainly as what works.</p>
+  </div>
+</section>
+
+<!-- ============================ FEATURES ============================ -->
+<section class="section" id="adds">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="kicker">03 · The pieces</p>
       <h2>A decision layer around an unmodified upstream.</h2>
       <p>NVIDIA Auto Ontology builds the semantic layer and answers questions. This repository wraps it through a compose overlay and environment settings only. Upstream is pinned by commit and never edited. The first five pieces are what stands between an agent and an action.</p>
     </header>
@@ -251,11 +386,166 @@
   </div>
 </section>
 
+<!-- ============================ USE CASES ============================ -->
+<section class="section section-tint" id="usecases">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="kicker">04 · Two worked examples</p>
+      <h2>Two use cases, run end to end.</h2>
+      <p>Both were run on 10 December 2026 against the sample warehouse, starting from an empty record. What plays below is the recorded output, copied line for line. Where lines are left out you will see <span class="omit">⋮</span>.</p>
+      <p class="uc-jump"><a class="chip" href="#uc-employee">1 · Agents for employee experience</a><a class="chip" href="#uc-semantic">2 · Beside a semantic layer on Databricks</a></p>
+    </header>
+
+    <!-- 1 · employee experience -->
+    <article class="uc" id="uc-employee">
+      <header class="uc-head reveal">
+        <span class="uc-no">1</span>
+        <div>
+          <span class="tag tag-good">Agents that act across employee systems</span>
+          <h3>An onboarding agent that has to earn its autonomy</h3>
+          <p>A new hire's first week depends on four systems that nobody owns as a whole: HR, the IT service desk, identity and learning. This agent looks across all four, finds where onboarding tasks are stuck, and proposes one priority ticket to the system that owns each backlog. What it may do about it is not up to the agent.</p>
+        </div>
+      </header>
+
+      <div class="flow reveal" id="flow-employee">
+        <svg viewBox="0 0 1100 300" role="img" aria-labelledby="fe-title fe-desc">
+          <title id="fe-title">How the onboarding workflow is wired</title>
+          <desc id="fe-desc">Four systems of record load into a warehouse that NVIDIA Auto Ontology reads with SELECT only. The onboarding agent asks questions and proposes actions through the gateway. A People Operations approver rules through the same gateway. Carrying out an approved action is simulated.</desc>
+          <defs><marker id="fa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+          <g class="fgroup"><rect x="14" y="44" width="196" height="240" rx="16"/><text x="28" y="66">Systems of record · synthetic here</text></g>
+          <g class="fedges">
+            <path id="fe-load" data-e="load" d="M210 166H260"/>
+            <path id="fe-select" data-e="select" d="M412 166H466"/>
+            <path id="fe-gwao" data-e="gwao" d="M712 166H660"/>
+            <path id="fe-ask" data-e="ask" d="M938 104C914 104 918 146 896 146"/>
+            <path id="fe-rule" data-e="rule" d="M938 232C914 232 918 188 896 188"/>
+            <path id="fe-carry" data-e="carry" class="dashed" d="M984 74C930 14 380 6 192 130"/>
+          </g>
+          <g class="flabels">
+            <text x="235" y="156" text-anchor="middle">loads</text>
+            <text x="439" y="156" text-anchor="middle">SELECT</text>
+            <text x="922" y="92" text-anchor="end">1 asks · 2 proposes</text>
+            <text x="922" y="252" text-anchor="end">3 rules</text>
+            <text x="560" y="34" text-anchor="middle">4 carries out · simulated here</text>
+          </g>
+          <g class="fn" data-n="sys"><rect x="30" y="80" width="164" height="40" rx="10"/><text x="112" y="105" text-anchor="middle">HR system</text></g>
+          <g class="fn" data-n="sys itsm"><rect x="30" y="128" width="164" height="40" rx="10"/><text x="112" y="153" text-anchor="middle">IT service desk</text></g>
+          <g class="fn" data-n="sys"><rect x="30" y="176" width="164" height="40" rx="10"/><text x="112" y="201" text-anchor="middle">Identity</text></g>
+          <g class="fn" data-n="sys"><rect x="30" y="224" width="164" height="40" rx="10"/><text x="112" y="249" text-anchor="middle">Learning</text></g>
+          <g class="fn" data-n="dw"><rect x="262" y="132" width="150" height="68" rx="14"/><text x="337" y="162" text-anchor="middle">Warehouse</text><text class="sub" x="337" y="182" text-anchor="middle">hr_gold</text></g>
+          <g class="fn" data-n="ao"><rect x="468" y="132" width="192" height="68" rx="14"/><text x="564" y="162" text-anchor="middle">NVIDIA Auto Ontology</text><text class="sub" x="564" y="182" text-anchor="middle">meanings and joins</text></g>
+          <g class="fn fn-accent" data-n="gw"><rect x="714" y="122" width="182" height="88" rx="16"/><text x="805" y="160" text-anchor="middle">Gateway</text><text class="sub" x="805" y="182" text-anchor="middle">identity · policy · ledger</text></g>
+          <g class="fn" data-n="agent"><rect x="940" y="74" width="146" height="60" rx="14"/><text x="1013" y="100" text-anchor="middle">Onboarding agent</text><text class="sub" x="1013" y="119" text-anchor="middle">its own identity</text></g>
+          <g class="fn" data-n="approver"><rect x="940" y="202" width="146" height="60" rx="14"/><text x="1013" y="228" text-anchor="middle">Approver</text><text class="sub" x="1013" y="247" text-anchor="middle">a People Ops role</text></g>
+          <g class="fdots" aria-hidden="true">
+            <circle r="4.5" data-e="load"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#fe-load"/></animateMotion></circle>
+            <circle r="4.5" data-e="select"><animateMotion dur="2.2s" repeatCount="indefinite" begin=".5s"><mpath href="#fe-select"/></animateMotion></circle>
+            <circle r="4.5" data-e="gwao"><animateMotion dur="2.2s" repeatCount="indefinite" begin=".2s"><mpath href="#fe-gwao"/></animateMotion></circle>
+            <circle r="4.5" data-e="ask"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#fe-ask"/></animateMotion></circle>
+            <circle r="4.5" data-e="rule"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".8s"><mpath href="#fe-rule"/></animateMotion></circle>
+            <circle r="4.5" data-e="carry"><animateMotion dur="4.2s" repeatCount="indefinite"><mpath href="#fe-carry"/></animateMotion></circle>
+          </g>
+        </svg>
+        <ul class="flow-files" aria-label="The three files that hold everything specific to this workflow">
+          <li data-n="pack"><b>KPI pack</b><span>what "overdue" means, with its test</span><code>semantic-packs/employee_experience.yaml</code></li>
+          <li data-n="policy"><b>Policy file</b><span>what the agent may do alone</span><code>policies/people_actions.yaml</code></li>
+          <li data-n="contract"><b>Workflow contract</b><span>who owns it, who approves</span><code>workflows/onboarding_unblocker.yaml</code></li>
+        </ul>
+      </div>
+
+      <div class="tour reveal" data-tour="employee" aria-label="Walkthrough of the onboarding workflow">
+        <div class="tour-side">
+          <ol class="tour-steps"></ol>
+          <button type="button" class="tour-auto" aria-pressed="true"><i></i><span>Playing through the steps</span></button>
+        </div>
+        <div class="tour-stage"></div>
+      </div>
+
+      <ul class="truth reveal" aria-label="What is real and what is simulated in this use case">
+        <li class="real"><b>Real</b>Identity checks, policy decisions, approvals, repeats, the ledger, the tested definitions</li>
+        <li class="sim"><b>Simulated</b>The four systems (synthetic data) and the ticket itself (a line in a file)</li>
+        <li class="sim"><b>Stand-in</b>The approver's tool is a command line</li>
+        <li class="open"><b>Not built</b>Connections to Workday or ServiceNow, and actions about a named employee</li>
+      </ul>
+    </article>
+
+    <!-- 2 · semantic layer -->
+    <article class="uc" id="uc-semantic">
+      <header class="uc-head reveal">
+        <span class="uc-no">2</span>
+        <div>
+          <span class="tag tag-good">Beside a semantic layer on Databricks</span>
+          <h3>The step before your metric layer, and the step after</h3>
+          <p>If you are defining metrics over Unity Catalog, keep doing that: your metric layer stays the source of truth. This project sits on either side of it. Before it, Auto Ontology drafts meanings for tables nobody has modelled. After it, each definition gets a test, and an agent about to act is checked against it. A semantic layer says how to calculate return on ad spend. It does not say whether the agent that proposed moving $29,117 used that calculation.</p>
+        </div>
+      </header>
+
+      <div class="flow reveal" id="flow-semantic">
+        <svg viewBox="0 0 1100 300" role="img" aria-labelledby="fs-title fs-desc">
+          <title id="fs-title">How this would sit beside a semantic layer on Databricks</title>
+          <desc id="fs-desc">Analysts and agents reach NVIDIA Auto Ontology only through the gateway. Auto Ontology reads through Unity Catalog with SELECT only. Metric views keep the definitions. PostgreSQL stands in for Databricks in this project.</desc>
+          <defs><marker id="fb" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+          <g class="fgroup"><rect x="724" y="28" width="362" height="246" rx="16"/><text x="740" y="52">Databricks · PostgreSQL stands in for it here</text></g>
+          <g class="fedges">
+            <path id="fs-people" data-e="people" d="M178 96C206 96 208 136 236 136"/>
+            <path id="fs-agents" data-e="agents" d="M178 208C206 208 208 168 236 168"/>
+            <path id="fs-gwao" data-e="gwao" d="M418 152H474"/>
+            <path id="fs-aouc" data-e="aouc" d="M668 152C704 152 704 112 744 112"/>
+            <path id="fs-ucgold" data-e="ucgold" d="M896 112C916 112 912 148 930 148"/>
+            <path id="fs-mvgold" data-e="mvgold" d="M896 214C916 214 912 174 930 174"/>
+          </g>
+          <g class="flabels"><text x="702" y="120" text-anchor="end">SELECT</text></g>
+          <g class="fn" data-n="people"><rect x="16" y="68" width="162" height="56" rx="14"/><text x="97" y="92" text-anchor="middle">Analysts</text><text class="sub" x="97" y="111" text-anchor="middle">AI client or web UI</text></g>
+          <g class="fn" data-n="agents"><rect x="16" y="180" width="162" height="56" rx="14"/><text x="97" y="204" text-anchor="middle">Agents</text><text class="sub" x="97" y="223" text-anchor="middle">named, not admin</text></g>
+          <g class="fn fn-accent" data-n="gw"><rect x="236" y="108" width="182" height="88" rx="16"/><text x="327" y="140" text-anchor="middle">Gateway</text><text class="sub" x="327" y="160" text-anchor="middle">identity · budget</text><text class="sub" x="327" y="178" text-anchor="middle">policy · ledger</text></g>
+          <g class="fn" data-n="ao"><rect x="476" y="118" width="192" height="68" rx="14"/><text x="572" y="148" text-anchor="middle">NVIDIA Auto Ontology</text><text class="sub" x="572" y="168" text-anchor="middle">unmodified</text></g>
+          <g class="fn" data-n="uc"><rect x="744" y="84" width="152" height="56" rx="14"/><text x="820" y="108" text-anchor="middle">Unity Catalog</text><text class="sub" x="820" y="127" text-anchor="middle">grants, filters, masks</text></g>
+          <g class="fn" data-n="mv"><rect x="744" y="186" width="152" height="56" rx="14"/><text x="820" y="210" text-anchor="middle">Metric views</text><text class="sub" x="820" y="229" text-anchor="middle">the definitions</text></g>
+          <g class="fn" data-n="gold"><rect x="930" y="128" width="140" height="66" rx="14"/><text x="1000" y="166" text-anchor="middle">Gold tables</text></g>
+          <g class="fdots" aria-hidden="true">
+            <circle r="4.5" data-e="people"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#fs-people"/></animateMotion></circle>
+            <circle r="4.5" data-e="agents"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".7s"><mpath href="#fs-agents"/></animateMotion></circle>
+            <circle r="4.5" data-e="gwao"><animateMotion dur="2.2s" repeatCount="indefinite" begin=".3s"><mpath href="#fs-gwao"/></animateMotion></circle>
+            <circle r="4.5" data-e="aouc"><animateMotion dur="2.4s" repeatCount="indefinite" begin=".6s"><mpath href="#fs-aouc"/></animateMotion></circle>
+            <circle r="4.5" data-e="ucgold"><animateMotion dur="2.2s" repeatCount="indefinite" begin=".9s"><mpath href="#fs-ucgold"/></animateMotion></circle>
+            <circle r="4.5" data-e="mvgold"><animateMotion dur="2.2s" repeatCount="indefinite" begin="1.2s"><mpath href="#fs-mvgold"/></animateMotion></circle>
+          </g>
+        </svg>
+        <ul class="flow-files" aria-label="What the KPI packs contribute">
+          <li data-n="pack-ao"><b>KPI packs → the ontology</b><span>certified SQL an answer can retrieve</span><code>semantic-packs/marketing_kpis.yaml</code></li>
+          <li data-n="pack-mv"><b>KPI packs → metric views</b><span>call the definition, do not restate it</span><code>planned · not run</code></li>
+          <li data-n="pack-gw"><b>KPI packs → the gateway</b><span>guard rules checked on an agent's evidence</span><code>guards: in the same file</code></li>
+        </ul>
+      </div>
+
+      <div class="tour reveal" data-tour="semantic" aria-label="Walkthrough of the semantic-layer use case">
+        <div class="tour-side">
+          <ol class="tour-steps"></ol>
+          <button type="button" class="tour-auto" aria-pressed="true"><i></i><span>Playing through the steps</span></button>
+        </div>
+        <div class="tour-stage"></div>
+      </div>
+
+      <ul class="truth reveal" aria-label="What is real and what has not been run in this use case">
+        <li class="real"><b>Real</b>Tested definitions, the evidence check, identity checks, Auto Ontology answering on PostgreSQL</li>
+        <li class="open"><b>Not run</b>Anything on a Databricks workspace, including a pack that calls a metric view</li>
+        <li class="open"><b>Not run</b>Row filters and masks per person: every query here runs as one read-only role</li>
+        <li class="open"><b>Open</b>A check that a query computes the metric, not only that it carries the filters</li>
+      </ul>
+    </article>
+
+    <div class="cta center reveal">
+      <a class="btn btn-accent" href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/DEMO.md">Run both yourself, step by step <span aria-hidden="true">→</span></a>
+      <a class="btn btn-ghost" href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/ENTERPRISE_ADOPTION.md">The Databricks plan, claim by claim</a>
+    </div>
+  </div>
+</section>
+
 <!-- ============================ ARCHITECTURE ============================ -->
 <section class="section" id="architecture">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">03 · Architecture</p>
+      <p class="kicker">05 · Architecture</p>
       <h2>One door in. Read‑only all the way down.</h2>
       <p>Only two ports are published, both on loopback: the web UI and the gateway. Agents, approvers and people in MCP clients all come through the gateway. Hover or tap a component to see what it does.</p>
     </header>
@@ -343,7 +633,7 @@
 <section class="section section-tint" id="gateway">
   <div class="wrap two-col">
     <header class="section-head reveal">
-      <p class="kicker">04 · The trust model</p>
+      <p class="kicker">06 · The trust model</p>
       <h2>A header is a claim. A credential is proof.</h2>
       <p>Upstream's backend trusts an <code>x-auto-ontology-user-id</code> header without checking it. The first version of this project's proxy did too, so anyone could claim to be anyone.</p>
       <p>The gateway now treats that header as a declaration and checks it against the identity upstream has verified from the caller's credential. Pick a caller and watch the checks run.</p>
@@ -357,7 +647,7 @@
 <section class="section" id="policy">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">05 · Policy as tested code</p>
+      <p class="kicker">07 · Policy as tested code</p>
       <h2>Written limits, proven by scenarios.</h2>
       <p>Approval is not left to a model's judgment. An agent submits its proposal and the SQL behind it; the gateway answers from limits declared in <code>policies/marketing_actions.yaml</code>. The same file carries fourteen scenarios for this action, and a verifier fails if any limit is never tripped. Move the controls: this panel runs the same rules.</p>
     </header>
@@ -411,7 +701,7 @@
 <section class="section section-tint" id="workflows">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">06 · Workflow contracts</p>
+      <p class="kicker">08 · Workflow contracts</p>
       <h2>One file per workflow. Rehearsed before it runs.</h2>
       <p>A workflow is one decision an agent is trusted with. Its contract holds no logic. It names what the decision rests on, and a verifier checks that the parts agree and rehearses the whole thing on the practice warehouse, with no model. This is the second workflow in the repository, for people operations. No gateway code names it.</p>
     </header>
@@ -450,7 +740,7 @@
 <section class="section" id="model-gate">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">07 · The model gate</p>
+      <p class="kicker">09 · The model gate</p>
       <h2>What a free API key does under real load.</h2>
       <p>Measured against a live key: about 40 requests a minute are accepted, then everything is refused for a while. Upstream sends model calls in parallel and retries for seconds, so the first ingest lost almost every classification. The gate shares one budget across the stack and waits instead of failing.</p>
     </header>
@@ -479,7 +769,7 @@
 <section class="section section-tint" id="quickstart">
   <div class="wrap two-col">
     <header class="section-head reveal">
-      <p class="kicker">08 · Quickstart</p>
+      <p class="kicker">10 · Quickstart</p>
       <h2>Four commands on Windows.</h2>
       <p>You need Docker Desktop, Git, and a free key from <a href="https://build.nvidia.com">build.nvidia.com</a>. No GPU, no local Python.</p>
       <ol class="steps">
@@ -524,7 +814,7 @@ notepad .env
 <section class="section" id="status">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="kicker">09 · Honest status</p>
+      <p class="kicker">11 · Honest status</p>
       <h2>A proof of concept, with its limits written down.</h2>
       <p>The README does not claim anything that has not been implemented and run. What is still open lives in a gap analysis, not in the fine print.</p>
     </header>
@@ -542,13 +832,15 @@ notepad .env
           <li>Proposals, shadow decisions and outcomes recorded in the ledger, and a candidate policy replayed against them</li>
           <li>A person approved an escalation and the agent carried it out</li>
           <li>Running an agent twice does nothing twice: a repeat is answered with the earlier decision</li>
+          <li>Both <a href="#usecases">use cases on this page</a> run from start to finish, and their output shown as captured</li>
         </ul>
       </div>
       <div class="status-col reveal">
         <h3><span class="tag tag-warn">Open, and documented</span></h3>
         <ul class="checks open">
           <li>Every query runs as one read-only role: no per-user row security yet</li>
-          <li>Models paraphrase: a time window can drift where filters cannot</li>
+          <li>Models paraphrase: a time window can drift where filters cannot. Seen in a live run: 2.26 where the certified figure is 4.05</li>
+          <li>A live chat answer was fluent and incomplete: it left out the one campaign over its budget cap</li>
           <li>Budgets count calls, not tokens; counters and the ledger live in one process</li>
           <li>Redaction covers e-mail patterns only</li>
           <li>Desktop MCP clients not yet tried against the gateway</li>
@@ -573,10 +865,12 @@ notepad .env
 <footer class="footer">
   <div class="wrap">
     <p><b>Auto Ontology Accelerator</b> · Apache-2.0 · built by <a href="https://github.com/saurabh-oss">Saurabh Srivastava</a></p>
-    <p class="muted">An independent community project, not affiliated with or endorsed by NVIDIA. "NVIDIA" and "Auto Ontology" are trademarks of NVIDIA Corporation. All sample data is generated and fictional.</p>
+    <p class="muted">An independent community project, not affiliated with or endorsed by NVIDIA or Databricks. "NVIDIA" and "Auto Ontology" are trademarks of NVIDIA Corporation. All sample data is generated and fictional.</p>
   </div>
 </footer>
 
 <script src="app.js" defer></script>
+<script src="tour-data.js" defer></script>
+<script src="tour.js" defer></script>
 </body>
 </html>

@@ -7,7 +7,7 @@ This page is a script for showing the project to someone who decides whether a t
 | [A. Agentic workflows for employee experience](#track-a-agentic-workflows-for-employee-experience) | Someone building agents that act across HR, IT, identity and learning systems | "How do I let an agent act across these systems without it doing damage, and how do I scale that to many workflows?" | 20 minutes |
 | [B. A semantic layer on Databricks](#track-b-a-semantic-layer-on-databricks) | Someone putting a semantic layer over Unity Catalog | "I am defining the metrics. What does this add, and does it compete with what I am building?" | 20 minutes |
 
-Every command below was run on 10 December 2026 and the output shown is what it printed, unless a step says otherwise. Four things in this page were not run, and are marked where they appear or listed here: the web UI clicks in Track B, anything on a real Databricks workspace, `demo.ps1 reset`, and a live rejection (one live approval was made; rejection is covered by the test suite).
+Every command below was run on 10 December 2026 and the output shown is what it printed, unless a step says otherwise. Two things in this page were not run, and are marked where they appear: anything on a real Databricks workspace, and `demo.ps1 reset`. Both tracks were rehearsed again that day from start to finish, including an approval, a rejection and the web UI pages in Track B. That rehearsal went through a second copy of the gateway with an empty ledger, and its output, screens and ledger are in [`video-kit/`](../video-kit/README.md). The project website [plays both tracks back](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases) from those captures, which is a useful thing to send a listener afterwards.
 
 Say this early in either demo, because it is true and it builds trust: this is a proof of concept on one laptop, the warehouse is synthetic, and the actions are simulated. What is real is the control: the checks, the decisions and the record.
 
@@ -297,15 +297,17 @@ Open [`semantic-packs/marketing_kpis.yaml`](../semantic-packs/marketing_kpis.yam
 
 Say: the trap is not a made-up mistake. Revenue of $57.6 million against a true $20.2 million comes from a plain `SUM` over a table that stores each deal twice and mixes in forecasts. The check runs in CI with no model involved. If someone changes the definition or the data shifts under it, the build fails.
 
-**3. The draft ontology (4 min). Not rehearsed by the author of this page: click through it yourself first.** In the web UI:
+**3. The draft ontology (4 min). Click through it yourself first: the pages were opened by a headless browser for the captures in `video-kit/shared/ui/`, not presented by hand.** In the web UI:
 
 - **Glossary** lists the business terms Auto Ontology generated from tables whose column names are deliberately cryptic (`cmpgn_id`, `attr_mdl_cd`, `spnd_amt_usd`). In this project's run it produced 8 terms, 57 column descriptions and 7 inferred joins in about 13 minutes on a free key.
 - **Data** shows the tables it read.
-- **Chat**: ask *"Which campaigns have the highest ROAS, and which are over their budget cap?"* The answer shows its SQL. Put it beside the certified SQL in the pack.
+- **Chat**: ask *"Which campaigns have the highest ROAS, and which are over their budget cap?"* The answer shows its SQL. Put it beside the certified SQL in the pack. Allow for the wait: the captured answer took 86 seconds.
 
 Say: this is the part that covers the tables nobody has had time to model. An expert reviews and certifies what it drafted. The 13 certified KPIs from the packs are registered in it, so a question about ROAS retrieves the tested query.
 
 If the chat is slow or returns no SQL, say so and move on. Answers come from a model and vary between runs; that is the reason the next step exists.
+
+Read the answer before you praise it. The captured one was fluent and half right: the certified filters were in its SQL and its ROAS figures matched the certified ones, but its budget column was zero on every row (the top campaign has used 83.4% of its cap), and the one campaign that is over its cap, CMP-1016 at 117.4%, ranks 37th of 48 by ROAS and was cut off by `LIMIT 10`. If yours does the same, point it out yourself. It makes the case for the next step better than a perfect answer would: fine for a person who reads the SQL, not for an agent about to move money. The check is in [`video-kit/semantic-layer/terminal/b08-chat-answer-check.txt`](../video-kit/semantic-layer/terminal/b08-chat-answer-check.txt).
 
 **4. From definition to action (3 min).** This is the step that is not in a semantic layer.
 

@@ -65,7 +65,7 @@ Lines that Docker prints while starting a container ("Container ... Running") we
 
 **Web UI frames are real.** A headless browser signed in to the local Auto Ontology as the local admin and opened each page. The chat answer is a live model answer and took 86 seconds. It left one conversation in that account's chat history, which you will see when you open the chat yourself.
 
-**Website frames** come from `site/index.html`, the page that is published.
+**Website frames** come from `site/index.html` as it was published on 10 December 2026. The website has since gained a "Why an accelerator" section and the two use cases; run `tools/capture_site.py` again if you want frames of the page as it is now.
 
 **Diagrams** are rendered from the mermaid blocks in `README.md`, `docs/DEMO.md`, `docs/WORKFLOWS.md` and `docs/ENTERPRISE_ADOPTION.md`.
 
