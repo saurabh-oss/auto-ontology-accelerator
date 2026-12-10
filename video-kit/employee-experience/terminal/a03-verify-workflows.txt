@@ -1,0 +1,20 @@
+
+marketing_budget_guard  (Campaign budget guard; owner: marketing-operations)
+  ok    contract, pack, policy and identities agree
+  ok    rehearsal: the campaign whose return collapsed loses one week of its spend increase, unattended
+          AUTO_EXECUTE: Within every autonomous bound.
+  ok    rehearsal: covering the over-budget campaign is too large to do unattended
+          ESCALATE: Shift $29,117.01 exceeds the autonomous cap of $5,000.00.
+
+onboarding_unblocker  (Onboarding unblocker; owner: people-operations)
+  ok    contract, pack, policy and identities agree
+  ok    rehearsal: the identity system's backlog is too large to be a slip
+          ESCALATE: 11 overdue tasks in one system is a backlog, not a slip; the autonomous limit is 5.
+  ok    rehearsal: the IT service desk's handful of overdue tasks is within bounds
+          AUTO_EXECUTE: Within every autonomous bound (shadow mode sends it to a human).
+  ok    rehearsal: the learning system's handful of overdue tasks is within bounds
+          AUTO_EXECUTE: Within every autonomous bound (shadow mode sends it to a human).
+  ok    rehearsal: the HR system's two overdue tasks are within bounds
+          AUTO_EXECUTE: Within every autonomous bound (shadow mode sends it to a human).
+
+All workflow contracts verified.

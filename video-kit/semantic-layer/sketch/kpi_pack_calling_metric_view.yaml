@@ -1,0 +1,17 @@
+# SKETCH. Not run by this project.
+# In the KPI pack: call the metric view, and add what it does not have.
+metrics:
+  - name: Attributed Revenue by Campaign
+    sql: |
+      SELECT campaign_id, MEASURE(attributed_revenue_usd) AS attributed_revenue_usd
+      FROM main.mktg_gold.mv_attributed_revenue
+      GROUP BY ALL
+    golden_rows: [...]          # computed once over a closed period
+    traps:
+      - name: reads the base table and sums every row
+        sql: SELECT cmpgn_id, SUM(attr_rev_usd) FROM main.mktg_gold.fct_crm_conv GROUP BY cmpgn_id
+
+guards:
+  # SQL that goes around the metric view must still apply its filters
+  - table: mktg_gold.fct_crm_conv
+    require: ["deal_stg_cd = 'CLOSED_WON'", "attr_mdl_cd = 'LAST_TOUCH'"]

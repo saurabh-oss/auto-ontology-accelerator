@@ -1,0 +1,25 @@
+
+employee_experience.yaml  (employee_experience)
+  ok    Active Headcount
+  ok    Onboarding Completion Rate
+  ok    trap: counts cancelled tasks in the denominator  ->  {onboarding_completion_rate_pct: 90.6}  (certified: {onboarding_completion_rate_pct: 91})
+  ok    Overdue Onboarding Tasks by System
+  ok    trap: filters on a status value that does not exist  ->  {overdue_tasks: 0}  (certified: {overdue_tasks: 22})
+  ok    Onboarding Backlog by System
+  ok    trap: treats every pending task as overdue  ->  {sys_src_cd: HRIS, overdue_tasks: 17, new_hires_affected: 14, oldest_days_overdue: 111}  (certified: {sys_src_cd: IDP, overdue_tasks: 11, new_hires_affected: 11, oldest_days_overdue: 113})
+  ok    Mandatory Training Compliance Rate
+  ok    trap: includes elective courses and former employees  ->  {mandatory_training_compliance_pct: 77.3}  (certified: {mandatory_training_compliance_pct: 82.1})
+  ok    Overdue Mandatory Courses
+  ok    Remaining Vacation Days
+
+marketing_kpis.yaml  (marketing_attribution)
+  ok    Total Ad Spend
+  ok    Attributed Revenue
+  ok    trap: sums both attribution models and forecast pipeline  ->  {attributed_revenue_usd: 57567359.2}  (certified: {attributed_revenue_usd: 20238252.1})
+  ok    True ROAS
+  ok    trap: joins daily spend to conversions row by row  ->  {true_roas: 13.552}  (certified: {true_roas: 3.5386})
+  ok    Customer Acquisition Cost
+  ok    Budget Utilization
+  ok    Inefficient Spend Ramp
+
+All certified KPIs verified.

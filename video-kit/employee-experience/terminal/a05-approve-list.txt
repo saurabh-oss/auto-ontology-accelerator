@@ -1,0 +1,21 @@
+gateway: http://aoa-gateway:8080
+
+ops.approver@example.com: 0 waiting
+
+people.approver@example.com: 4 waiting
+  aef69eb0  onboarding_queue_escalation  proposed by onboarding.agent@example.com at 2026-12-10T20:23:33Z
+            {'system': 'IDP', 'overdue_tasks': 11, 'new_hires_affected': 11, 'oldest_days_overdue': 113, 'confidence_score': 0.99, 'names_individuals': False}
+            why: IDP owns 11 onboarding task(s) past their due date, holding up 11 new hire(s); the oldest is 113 days late.
+            - 11 overdue tasks in one system is a backlog, not a slip; the autonomous limit is 5.
+  605fd2e7  onboarding_queue_escalation  proposed by onboarding.agent@example.com at 2026-12-10T20:23:33Z   [shadow: policy would have allowed this]
+            {'system': 'ITSM', 'overdue_tasks': 5, 'new_hires_affected': 5, 'oldest_days_overdue': 103, 'confidence_score': 0.99, 'names_individuals': False}
+            why: ITSM owns 5 onboarding task(s) past their due date, holding up 5 new hire(s); the oldest is 103 days late.
+            - Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy.
+  d7268170  onboarding_queue_escalation  proposed by onboarding.agent@example.com at 2026-12-10T20:23:33Z   [shadow: policy would have allowed this]
+            {'system': 'LMS', 'overdue_tasks': 4, 'new_hires_affected': 4, 'oldest_days_overdue': 119, 'confidence_score': 0.99, 'names_individuals': False}
+            why: LMS owns 4 onboarding task(s) past their due date, holding up 4 new hire(s); the oldest is 119 days late.
+            - Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy.
+  9d7aac02  onboarding_queue_escalation  proposed by onboarding.agent@example.com at 2026-12-10T20:23:33Z   [shadow: policy would have allowed this]
+            {'system': 'HRIS', 'overdue_tasks': 2, 'new_hires_affected': 2, 'oldest_days_overdue': 111, 'confidence_score': 0.99, 'names_individuals': False}
+            why: HRIS owns 2 onboarding task(s) past their due date, holding up 2 new hire(s); the oldest is 111 days late.
+            - Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy.

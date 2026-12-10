@@ -1,0 +1,36 @@
+=== Onboarding unblocker ===
+identity: onboarding.agent@example.com   gateway: http://aoa-gateway:8080   evidence: certified-sql
+
+[Tier 1] diagnosing
+  finding: IDP holds 11 overdue onboarding task(s) for 11 new hire(s); the oldest is 113 days late
+  finding: ITSM holds 5 overdue onboarding task(s) for 5 new hire(s); the oldest is 103 days late
+  finding: LMS holds 4 overdue onboarding task(s) for 4 new hire(s); the oldest is 119 days late
+  finding: HRIS holds 2 overdue onboarding task(s) for 2 new hire(s); the oldest is 111 days late
+
+[Tier 2] 4 proposal(s) submitted to the gateway policy engine
+
+  onboarding_queue_escalation: IDP  11 overdue task(s)
+    rationale: IDP owns 11 onboarding task(s) past their due date, holding up 11 new hire(s); the oldest is 113 days late.
+    decision:  ESCALATE  (id aef69eb0-c233-424c-bf57-b749bca72f2c, policy bd90e7956fff756e)
+      - Already proposed: decision aef69eb0 for the same system IDP has been waiting for a human since 2026-12-10T20:23:33Z. No new request was raised.
+    -> [Tier 3] already in the decision ledger; no second request raised
+
+  onboarding_queue_escalation: ITSM  5 overdue task(s)
+    rationale: ITSM owns 5 onboarding task(s) past their due date, holding up 5 new hire(s); the oldest is 103 days late.
+    decision:  ESCALATE  (id 605fd2e7-6d46-4373-a10b-f897d3f3152d, policy bd90e7956fff756e)
+      - Already proposed: decision 605fd2e7 for the same system ITSM has been waiting for a human since 2026-12-10T20:23:33Z. No new request was raised.
+    -> [Tier 3] already in the decision ledger; no second request raised
+
+  onboarding_queue_escalation: LMS  4 overdue task(s)
+    rationale: LMS owns 4 onboarding task(s) past their due date, holding up 4 new hire(s); the oldest is 119 days late.
+    decision:  DENY  (id a0184642-6857-457c-b28e-697d9412dae4, policy bd90e7956fff756e)
+      - Already decided: decision d7268170 for the same system LMS was rejected by people.approver@example.com at 2026-12-10T20:24:04Z. The same action on the same target is decided once in 24 hours.
+    -> a repeat; nothing done
+
+  onboarding_queue_escalation: HRIS  2 overdue task(s)
+    rationale: HRIS owns 2 onboarding task(s) past their due date, holding up 2 new hire(s); the oldest is 111 days late.
+    decision:  DENY  (id eece01af-f7e2-4127-8d61-9e402c0a77bd, policy bd90e7956fff756e)
+      - Already decided: decision 9d7aac02 for the same system HRIS was carried out at 2026-12-10T20:24:05Z. The same action on the same target is decided once in 24 hours.
+    -> a repeat; nothing done
+
+budget used this window: {'identity': 'onboarding.agent@example.com', 'window_seconds': 3600, 'tool_calls_used': 0, 'tool_calls_max': 120, 'questions_used': 0, 'questions_max': 25}

@@ -1,0 +1,24 @@
+sequenceDiagram
+  participant A as Agent
+  participant G as Gateway (policy + ledger)
+  participant O as Auto Ontology
+  participant H as Human approver
+  A->>G: question, as the agent's own identity
+  G->>O: forwarded if identity and budget pass
+  O-->>A: answer, SQL, rows
+  A->>G: POST /policy/evaluate {action, params, evidence_sql}
+  Note over G: a repeat is answered with the earlier decision<br/>limits from policies/*.yaml<br/>evidence checked against pack guards<br/>proposal recorded in the ledger
+  alt inside every limit, mode enforce
+    G-->>A: AUTO_EXECUTE
+    A->>A: carry out the action
+    A->>G: POST /decisions/{id}/outcome
+  else outside a limit, or mode shadow
+    G-->>A: ESCALATE, with reasons
+    H->>G: GET /decisions?status=pending
+    H->>G: POST /decisions/{id}/resolve (approve or reject)
+    A->>G: GET /decisions?status=approved
+    A->>A: carry out approved actions
+    A->>G: POST /decisions/{id}/outcome
+  else not permitted
+    G-->>A: DENY
+  end

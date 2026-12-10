@@ -1,0 +1,12 @@
+flowchart LR
+  person["Person in an MCP client"] -- "MCP + sign-in" --> gw
+  agent["Workflow agent"] -- "questions, proposals, outcomes" --> gw
+  approver["Human approver"] -- "rulings" --> gw
+  gw["Guardrail gateway<br/>identity · budget · redaction · policy · ledger · audit"]
+  gw --> ao["NVIDIA Auto Ontology<br/>(unmodified, pinned)"]
+  ao -- "SELECT only" --> dw[("Synthetic warehouse<br/>mktg_gold · hr_gold")]
+  ao --> models["Model endpoints"]
+  packs[("KPI packs")] -. "certified SQL" .-> ao
+  packs -. "guard rules" .-> gw
+  policies[("Policy files")] -. "limits" .-> gw
+  contracts[("Workflow contracts")] -. "who, what, rehearsal" .-> agent

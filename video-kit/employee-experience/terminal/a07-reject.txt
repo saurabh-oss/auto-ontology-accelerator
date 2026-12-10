@@ -1,0 +1,2 @@
+gateway: http://aoa-gateway:8080
+rejected by people.approver@example.com: onboarding_queue_escalation d7268170-99c5-4219-a80f-b0baa46ac8b1

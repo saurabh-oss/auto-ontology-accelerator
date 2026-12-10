@@ -1,0 +1,74 @@
+
+campaign_budget_shift  (mode: enforce)
+  ok    example: Move budget from one campaign to another.
+          AUTO_EXECUTE: Within every autonomous bound.
+  ok    a shift above the per-action cap goes to a human
+          ESCALATE: Shift $29,117.01 exceeds the autonomous cap of $5,000.00.
+  ok    a small shift that is a large share of a small budget goes to a human
+          ESCALATE: Shift is 21.8% of the source budget; the autonomous limit is 10%.
+  ok    a diagnosis the agent is not sure of goes to a human
+          ESCALATE: Confidence 0.90 is below the required 0.95.
+  ok    an audience built on restricted PII goes to a human
+          ESCALATE: The action targets an audience segment built on restricted PII.
+  ok    the fourth shift of the day crosses the daily total
+          ESCALATE: Would bring today's autonomous total to $17,428.32; the daily limit is $15,000.00.
+  ok    the same shift proposed again is not carried out twice
+          DENY: Already decided: decision 3c9040fd for the same source_campaign CMP-1005, target_campaign CMP-1039 was authorised at 2023-11-14T22:13:20Z. The same action on the same target is decided once in 24 hours.
+  ok    a shift still waiting for a human is not queued a second time
+          ESCALATE: Already proposed: decision 61400cb2 for the same source_campaign CMP-1005, target_campaign CMP-1039 has been waiting for a human since 2023-11-14T22:13:20Z. No new request was raised.
+  ok    the same shift a day later is decided afresh
+          AUTO_EXECUTE: Within every autonomous bound.
+  ok    a proposal with no evidence goes to a human
+          ESCALATE: No evidence SQL was attached, so the diagnosis cannot be audited.
+  ok    evidence that counts forecast pipeline as revenue goes to a human
+          ESCALATE: Evidence SQL reads mktg_gold.fct_crm_conv without the certified filter(s) deal_stg_cd = 'CLOSED_WON' (Revenue is booked (closed-won) revenue under the certified last-touch model.).
+  ok    moving a campaign's budget to itself is refused
+          DENY: source_campaign and target_campaign must differ.
+  ok    moving more than the source campaign has is refused
+          DENY: shift_amount_usd exceeds the source campaign's budget.
+  ok    a negative amount is refused
+          DENY: shift_amount_usd must be a positive number.
+  ok    a person, or an agent with another role, may not propose it
+          DENY: Role 'interactive' may not propose 'campaign_budget_shift'.
+
+campaign_pause  (mode: enforce)
+  ok    example: Pause an underperforming campaign.
+          AUTO_EXECUTE: Within every autonomous bound.
+  ok    pausing a large campaign goes to a human
+          ESCALATE: Campaign spends $9,000.00/day; campaigns above $2,500.00/day need a human to pause.
+  ok    a diagnosis the agent is not sure of goes to a human
+          ESCALATE: Confidence 0.95 is below the required 0.97.
+  ok    a proposal with no evidence goes to a human
+          ESCALATE: No evidence SQL was attached, so the diagnosis cannot be audited.
+  ok    a confidence that is not a probability is refused
+          DENY: confidence_score must be a number between 0 and 1.
+  ok    pausing the same campaign again is refused
+          DENY: Already decided: decision e81fb1dc for the same campaign CMP-1005 was authorised at 2023-11-14T22:13:20Z. The same action on the same target is decided once in 24 hours.
+
+onboarding_queue_escalation  (mode: shadow)
+  ok    example: Raise a priority ticket in the system that owns a backlog of overdue onboarding tasks.
+          AUTO_EXECUTE: Within every autonomous bound (shadow mode sends it to a human).
+  ok    a backlog too large to be a slip goes to a human
+          ESCALATE: 11 overdue tasks in one system is a backlog, not a slip; the autonomous limit is 5.
+  ok    a count the agent is not sure of goes to a human
+          ESCALATE: Confidence 0.80 is below the required 0.95.
+  ok    a ticket that names employees goes to a human
+          ESCALATE: The ticket would name individual employees.
+  ok    the fourth ticket of the day goes to a human
+          ESCALATE: Would be autonomous ticket 4 today; the daily limit is 3.
+  ok    a ticket already raised for a system is not raised again
+          DENY: Already decided: decision 2e78e84a for the same system ITSM was authorised at 2023-11-14T22:13:20Z. The same action on the same target is decided once in 24 hours.
+  ok    a backlog still waiting for a human is not queued a second time
+          ESCALATE: Already proposed: decision 2b7c419d for the same system ITSM has been waiting for a human since 2023-11-14T22:13:20Z. No new request was raised.
+  ok    the same system a day later is decided afresh
+          AUTO_EXECUTE: Within every autonomous bound (shadow mode sends it to a human).
+  ok    a proposal with no evidence goes to a human
+          ESCALATE: No evidence SQL was attached, so the diagnosis cannot be audited.
+  ok    evidence that counts tasks which are not yet due goes to a human
+          ESCALATE: Evidence SQL reads hr_gold.fct_onb_task without the certified filter(s) due_dt < CURRENT_DATE (Overdue means PENDING and past its due date; there is no OVERDUE status.).
+  ok    more new hires than tasks is refused
+          DENY: new_hires_affected cannot exceed overdue_tasks: each overdue task belongs to one new hire.
+  ok    the marketing agent may not propose it
+          DENY: Role 'marketing_agent' may not propose 'onboarding_queue_escalation'.
+
+All policy scenarios pass and every bound is exercised.

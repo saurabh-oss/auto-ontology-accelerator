@@ -1,0 +1,7 @@
+Candidate policy: var/candidate
+
+onboarding_queue_escalation
+  replayed 6 recorded proposal(s): 4 would be decided the same
+  would newly run unattended: 1
+    approvers had approved 0, rejected 0, not yet ruled on 1
+  would newly go to a human:  1
