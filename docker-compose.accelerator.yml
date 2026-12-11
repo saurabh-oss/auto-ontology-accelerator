@@ -125,6 +125,10 @@ services:
       AOA_MODEL_MAX_RETRY_WAIT_S: ${AOA_MODEL_MAX_RETRY_WAIT_S:-240}
       # Reasoning models need room to think; smaller chat budgets are raised.
       AOA_MODEL_MIN_MAX_TOKENS: ${AOA_MODEL_MIN_MAX_TOKENS:-2048}
+      # OpenTelemetry traces and metrics: off unless an OTLP/HTTP collector is named.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_RESOURCE_ATTRIBUTES: ${OTEL_RESOURCE_ATTRIBUTES:-}
 
   # Upstream's read-only MCP server. Not published on the host: the gateway is
   # the only way in.
@@ -303,6 +307,10 @@ services:
       # Approvers named in the contracts, who may rule by signing in. Also bootstrap's.
       AOA_SIGN_IN_ROLES: /var/lib/aoa/people.json
       AOA_PACKS_DIR: /packs
+      # OpenTelemetry traces and metrics: off unless an OTLP/HTTP collector is named.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_RESOURCE_ATTRIBUTES: ${OTEL_RESOURCE_ATTRIBUTES:-}
     volumes:
       - ${AOA_CONTENT_DIR:-../..}/policies:/policies:ro
       # Certified-rule guards for evidence SQL (the `guards:` sections).

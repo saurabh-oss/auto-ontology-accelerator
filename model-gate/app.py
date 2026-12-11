@@ -30,6 +30,12 @@ parses, but marked an e-mail column as not personal data.
 It holds no credentials: the caller's Authorization header is passed through.
 Set AOA_MODEL_RPM=0 to disable pacing (for a paid or self-hosted endpoint); the
 gate then only retries 429s and keeps statistics.
+
+Token accounting: the provider's own ``usage`` figures are read from the end of
+each reply (a JSON body, or the last event of a stream that carries them) and
+added up per model in /stats, and exported as metrics when OpenTelemetry is on
+(see telemetry.py). They cannot be attributed to the person or agent whose
+question caused them: upstream sends no caller identity with its model calls.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -47,7 +54,10 @@ from typing import Any, AsyncIterator
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from starlette.background import BackgroundTask
+
+from telemetry import Telemetry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("aoa.model-gate")
@@ -122,7 +132,8 @@ class Stats:
         self.started = time.time()
         self.by_model: dict[str, dict[str, float]] = defaultdict(
             lambda: {"requests": 0, "attempts": 0, "retried_429": 0, "failed_429": 0, "max_tokens_raised": 0,
-                     "errors_4xx": 0, "errors_5xx": 0, "queue_wait_s": 0.0, "backoff_wait_s": 0.0}
+                     "errors_4xx": 0, "errors_5xx": 0, "queue_wait_s": 0.0, "backoff_wait_s": 0.0,
+                     "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "replies_without_usage": 0}
         )
 
     def snapshot(self) -> dict[str, Any]:
@@ -156,6 +167,31 @@ def parse_json(body: bytes) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+# The `usage` key of an OpenAI-style reply, not one quoted inside a string (\"usage\").
+_USAGE_KEY = re.compile(rb'(?<!\\)"usage"\s*:\s*')
+USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
+# Bytes kept from the end of a reply to find its usage in: it comes last in a JSON
+# body, and in the final event of a stream.
+USAGE_TAIL_BYTES = 64 * 1024
+
+
+def usage_from(tail: bytes) -> dict[str, int] | None:
+    """The last usage object in the end of a reply, or None. A stream's earlier
+    events may carry ``"usage": null``; the last object with counts wins."""
+    decoder = json.JSONDecoder()
+    for match in reversed(list(_USAGE_KEY.finditer(tail))):
+        try:
+            value, _ = decoder.raw_decode(tail[match.end():].decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            counts = {k: value[k] for k in USAGE_FIELDS
+                      if isinstance(value.get(k), int) and not isinstance(value.get(k), bool) and value[k] >= 0}
+            if counts:
+                return counts
+    return None
+
+
 def raise_token_floor(payload: dict[str, Any], floor: int) -> bool:
     """Raise max_tokens / max_completion_tokens below `floor` to it. True if changed."""
     changed = False
@@ -167,8 +203,12 @@ def raise_token_floor(payload: dict[str, Any], floor: int) -> bool:
     return changed
 
 
-def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None,
+    telemetry: Telemetry | None = None,
+) -> FastAPI:
     cfg = settings or Settings.from_env()
+    telemetry = telemetry or Telemetry.from_env()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -185,6 +225,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             yield
         finally:
             await app.state.client.aclose()
+            telemetry.shutdown()
 
     app = FastAPI(title="Auto Ontology Accelerator - model gate", version="0.1.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
@@ -205,6 +246,11 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         model = str(payload.get("model") or "-") if payload else "-"
         row = app.state.stats.by_model[model]
         row["requests"] += 1
+        labels = {"gen_ai.request.model": model}
+        span = telemetry.tracer.start_span(
+            f"{request.method} /{path}", context=telemetry.extract(request.headers), kind=SpanKind.SERVER,
+            attributes={"gen_ai.request.model": model, "url.path": "/" + path, "http.request.method": request.method},
+        )
         headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
         if (payload is not None and cfg.min_max_tokens > 0 and path.endswith("chat/completions")
                 and raise_token_floor(payload, cfg.min_max_tokens)):
@@ -212,11 +258,15 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             row["max_tokens_raised"] += 1
 
         waited_backoff = 0.0
+        waited_queue = 0.0
         attempt = 0
         while True:
             attempt += 1
             row["attempts"] += 1
-            row["queue_wait_s"] += await app.state.bucket.acquire()
+            queued = await app.state.bucket.acquire()
+            row["queue_wait_s"] += queued
+            waited_queue += queued
+            telemetry.queue_wait.record(queued, labels)
             upstream_request = app.state.client.build_request(
                 request.method, target, params=request.query_params, headers=headers, content=body,
             )
@@ -225,6 +275,9 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             except httpx.RequestError as exc:
                 row["errors_5xx"] += 1
                 logger.warning("model endpoint unreachable for %s: %s", model, type(exc).__name__)
+                telemetry.calls.add(1, {**labels, "http.response.status_code": 502})
+                span.set_status(Status(StatusCode.ERROR, "model endpoint unreachable"))
+                span.end()
                 return JSONResponse({"error": "model_endpoint_unreachable", "detail": type(exc).__name__}, status_code=502)
 
             if upstream.status_code == 429:
@@ -233,12 +286,14 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                 if waited_backoff + delay <= cfg.max_retry_wait_s:
                     await upstream.aclose()
                     row["retried_429"] += 1
+                    telemetry.rate_limited.add(1, {**labels, "aoa.outcome": "retried"})
                     logger.info("429 from provider for %s; retry %d in %.0fs", model, attempt, delay)
                     await asyncio.sleep(delay)
                     waited_backoff += delay
                     row["backoff_wait_s"] += delay
                     continue
                 row["failed_429"] += 1
+                telemetry.rate_limited.add(1, {**labels, "aoa.outcome": "returned"})
                 logger.warning("429 for %s persisted past %.0fs of retries; returning it", model, waited_backoff)
             elif 400 <= upstream.status_code < 500:
                 row["errors_4xx"] += 1
@@ -246,10 +301,42 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                 row["errors_5xx"] += 1
             break
 
+        status = upstream.status_code
+        span.set_attribute("http.response.status_code", status)
+        span.set_attribute("aoa.attempts", attempt)
+        span.set_attribute("aoa.queue_wait_s", round(waited_queue, 3))
+        span.set_attribute("aoa.backoff_wait_s", round(waited_backoff, 3))
+        if status >= 400:
+            span.set_status(Status(StatusCode.ERROR, f"HTTP {status}"))
+        telemetry.calls.add(1, {**labels, "http.response.status_code": status})
+        metered = request.method == "POST" and 200 <= status < 300
+
+        async def body() -> AsyncIterator[bytes]:
+            tail = b""
+            try:
+                async for chunk in upstream.aiter_bytes():
+                    tail = (tail + chunk)[-USAGE_TAIL_BYTES:]
+                    yield chunk
+            finally:
+                # Counted once the reply has been passed on, or the caller went away.
+                if metered:
+                    used = usage_from(tail)
+                    if used is None:
+                        row["replies_without_usage"] += 1
+                        telemetry.unmetered.add(1, labels)
+                    else:
+                        for key, value in used.items():
+                            row[key] += value
+                            span.set_attribute(f"gen_ai.usage.{key}", value)
+                        for key, kind in (("prompt_tokens", "input"), ("completion_tokens", "output")):
+                            if key in used:
+                                telemetry.tokens.add(used[key], {**labels, "gen_ai.token.type": kind})
+                span.end()
+
         response_headers = {k: v for k, v in upstream.headers.items()
                             if k.lower() not in _HOP_BY_HOP and k.lower() != "content-encoding"}
         return StreamingResponse(
-            upstream.aiter_bytes(), status_code=upstream.status_code, headers=response_headers,
+            body(), status_code=status, headers=response_headers,
             background=BackgroundTask(upstream.aclose),
         )
 

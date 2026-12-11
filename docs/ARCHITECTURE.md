@@ -159,7 +159,8 @@ Some figures in a proposal are facts the agent reports about the world, such as 
 | Redaction | `LineRedactor` | E-mail addresses masked in every proxied response, safe across chunk boundaries. A backstop, not the primary control |
 | Policy | `mcp-gateway/policy.py` | `AUTO_EXECUTE` / `ESCALATE` / `DENY` for actions declared in YAML: field shape, invalid combinations, per-action and percentage limits, daily totals and counts, repeats of an earlier decision, evidence and certified-rule checks, shadow mode |
 | Ledger | `mcp-gateway/ledger.py` | Append-only record of every proposal, ruling and outcome, and the policy engine's memory of what was already decided. Enforces who may approve and who may report an outcome. E-mail addresses inside a proposal's fields, evidence SQL and reasons are masked before it is recorded, and only declared fields are kept. Repeats are matched on keyed fingerprints of the fields (the key, `decisions.key`, stays beside the ledger), so a target that is an e-mail address is still recognised |
-| Audit | `var/audit/audit.jsonl` | One JSON line per decision with identity, route, tools, outcome, reasons and policy hash. Never tokens or request bodies |
+| Audit | `var/audit/audit.jsonl` | One JSON line per decision with identity, route, tools, outcome, reasons and policy hash, and the trace id of the agent run it belongs to. Never tokens or request bodies |
+| Telemetry | `mcp-gateway/telemetry.py` | OpenTelemetry spans and metrics over OTLP/HTTP, only when a collector is named: a span per request with identity, role and decision, counters for requests, refusals, proposals, rulings and outcomes. Never parameters, evidence or reasons ([PRODUCTION.md](PRODUCTION.md), section 6) |
 
 ### Model gate
 
@@ -168,7 +169,7 @@ Every model call from upstream's backend and ingestion service goes through `aoa
 - about 40 requests per minute are accepted; a burst above that is refused with `429` and the key stays refused for a while
 - upstream fans calls out in parallel (PII classification, compilation), its client library tries up to three request formats per structured call, and its own retries back off for only a few seconds
 
-Unpaced, the first ingest after adding a key failed most PII classifications within seconds. The gate shares one token bucket across every caller (`AOA_MODEL_RPM`, default 35), waits out any `429` that still arrives instead of returning it, and reports counts through `.\scripts\stack.ps1 models`. It holds no credentials. The overlay also lowers upstream's fan-out and raises its per-call timeout so a queued call is not abandoned.
+Unpaced, the first ingest after adding a key failed most PII classifications within seconds. The gate shares one token bucket across every caller (`AOA_MODEL_RPM`, default 35), waits out any `429` that still arrives instead of returning it, and reports counts through `.\scripts\stack.ps1 models`, including the tokens the provider reported per model; with a collector named it also exports a span per model call and the same counts as metrics. It holds no credentials. The overlay also lowers upstream's fan-out and raises its per-call timeout so a queued call is not abandoned.
 
 ### Keeping answers on the certified definitions
 
@@ -188,7 +189,7 @@ The warehouse is generated to make the wrong queries tempting: spend and convers
 ### Known limits of the current build
 
 - Budget counters are in memory, in each gateway process. They reset on restart and are not shared between replicas. Daily policy totals are computed from the decision ledger, so they survive a restart and, with the Postgres ledger, are shared.
-- Budgets count calls, not tokens or warehouse cost. Upstream does not report token usage per question.
+- Budgets count calls, not tokens or warehouse cost. The model gate counts tokens per model, but upstream sends no caller identity with its model calls, so they cannot be charged to the question or the identity that caused them.
 - Redaction covers e-mail addresses only, by pattern. Names and other identifiers pass through.
 - The registry's role vocabulary (`marketing_agent`, `people_ops_approver`, `interactive` and so on) is the gateway's own; upstream has only `admin` and `viewer`. Approvers named in a contract may rule with an API token or by signing in; the mapping is by e-mail address, not by identity-provider group.
 - The decision ledger is a file read by one gateway process, or, with `AOA_LEDGER_STORE=postgres`, a database that several gateways share and can only append to. Every decision takes one global lock in that database.

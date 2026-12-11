@@ -32,6 +32,7 @@ from typing import Any, AsyncIterator
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from opentelemetry.trace import SpanKind
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -51,6 +52,7 @@ from guardrails import (
 from ledger import DecisionLedger, LedgerError
 from ledger_store import open_store
 from policy import ESCALATE, EVIDENCE_FIELD, Lookup, PolicyEngine
+from telemetry import Telemetry
 from warehouse import WarehouseLookup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -94,10 +96,13 @@ def create_app(
     settings: Settings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     lookup: Lookup | None = _FROM_ENV,
+    telemetry: Telemetry | None = None,
 ) -> FastAPI:
-    """Build the gateway. ``transport`` and ``lookup`` (the warehouse, for verified
-    policy fields; read from AOA_DW_* settings by default) are seams for tests."""
+    """Build the gateway. ``transport``, ``lookup`` (the warehouse, for verified
+    policy fields; read from AOA_DW_* settings by default) and ``telemetry`` (from
+    OTEL_* settings by default) are seams for tests."""
     cfg = settings or Settings.from_env()
+    telemetry = telemetry or Telemetry.from_env()
     warehouse = WarehouseLookup.from_env() if lookup is _FROM_ENV else lookup
 
     @asynccontextmanager
@@ -130,6 +135,7 @@ def create_app(
             yield
         finally:
             await client.aclose()
+            telemetry.shutdown()
 
     app = FastAPI(
         title="Auto Ontology Accelerator - Guardrail Gateway",
@@ -144,9 +150,16 @@ def create_app(
     def challenge_header() -> str:
         return f'Bearer resource_metadata="{cfg.public_gateway_url}/.well-known/oauth-protected-resource/mcp"'
 
+    def audit(request: Request, **event: Any) -> None:
+        """One audit line, which also annotates the request's span and counts it."""
+        if request.state.trace_id:
+            event["trace_id"] = request.state.trace_id
+        app.state.audit.write(request_id=request.state.request_id, **event)
+        telemetry.record(request.state.span, event)
+
     def refuse(request: Request, err: GuardrailError, route: str, caller: Caller | None = None) -> JSONResponse:
-        app.state.audit.write(
-            request_id=request.state.request_id, route=route, method=request.method,
+        audit(
+            request, route=route, method=request.method,
             identity=caller.identity if caller else None, decision="deny", reason=err.code, status=err.status,
         )
         headers = {"x-aoa-request-id": request.state.request_id}
@@ -168,18 +181,24 @@ def create_app(
         headers["accept-encoding"] = "identity"
         headers["x-aoa-request-id"] = request.state.request_id
         headers["x-aoa-verified-identity"] = caller.identity
+        if telemetry.enabled:
+            # Upstream sees the gateway's span as the parent, not the caller's.
+            telemetry.inject(headers)
         return headers
 
     async def proxy(
         request: Request, caller: Caller, url: str, body: bytes, route: str, extra_audit: dict[str, Any]
     ) -> Response:
         started = time.monotonic()
-        upstream_request = app.state.client.build_request(
-            request.method, url, params=request.query_params,
-            headers=forward_headers(request, caller), content=body,
-        )
         try:
-            upstream = await app.state.client.send(upstream_request, stream=True)
+            with telemetry.tracer.start_as_current_span("upstream", kind=SpanKind.CLIENT) as span:
+                upstream_request = app.state.client.build_request(
+                    request.method, url, params=request.query_params,
+                    headers=forward_headers(request, caller), content=body,
+                )
+                span.set_attribute("server.address", upstream_request.url.host)
+                upstream = await app.state.client.send(upstream_request, stream=True)
+                span.set_attribute("http.response.status_code", upstream.status_code)
         except httpx.RequestError as exc:
             return refuse(
                 request, GuardrailError(502, "upstream_unreachable", f"Upstream is unreachable: {type(exc).__name__}."),
@@ -188,8 +207,8 @@ def create_app(
 
         headers = {k: v for k, v in upstream.headers.items() if k.lower() not in _HOP_BY_HOP}
         headers["x-aoa-request-id"] = request.state.request_id
-        app.state.audit.write(
-            request_id=request.state.request_id, route=route, method=request.method, identity=caller.identity,
+        audit(
+            request, route=route, method=request.method, identity=caller.identity,
             credential=caller.credential, decision="allow", status=upstream.status_code,
             latency_ms=round((time.monotonic() - started) * 1000), **extra_audit,
         )
@@ -216,7 +235,27 @@ def create_app(
     @app.middleware("http")
     async def request_id(request: Request, call_next):  # type: ignore[no-untyped-def]
         request.state.request_id = uuid.uuid4().hex[:16]
-        return await call_next(request)
+        started = time.monotonic()
+        # A caller's W3C traceparent (agents send one per run) is the parent: with
+        # export off the span is a no-op that still carries the caller's trace id.
+        with telemetry.server_span(request.method, telemetry.extract(request.headers)) as span:
+            request.state.span = span
+            request.state.trace_id = telemetry.trace_id(span)
+            span.set_attribute("aoa.request_id", request.state.request_id)
+            response = await call_next(request)
+            matched = request.scope.get("route")
+            template = getattr(matched, "path", None) or "unmatched"
+            span.update_name(f"{request.method} {template}")
+            span.set_attribute("http.request.method", request.method)
+            span.set_attribute("http.route", template)
+            span.set_attribute("http.response.status_code", response.status_code)
+            labels = {"http.route": template, "http.request.method": request.method,
+                      "http.response.status_code": response.status_code}
+            telemetry.requests.add(1, labels)
+            telemetry.duration.record(time.monotonic() - started, labels)
+            if request.state.trace_id:
+                response.headers["x-aoa-trace-id"] = request.state.trace_id
+            return response
 
     # -- unauthenticated: liveness and OAuth discovery ------------------------
     @app.get("/health")
@@ -304,8 +343,8 @@ def create_app(
                     raise GuardrailError(403, "tool_not_allowed", f"Tool not permitted through this gateway: {', '.join(blocked)}.")
                 app.state.budget.charge(caller.identity, len(tools), sum(t in QUESTION_TOOLS for t in tools))
             except GuardrailError as err:
-                app.state.audit.write(
-                    request_id=request.state.request_id, route="mcp", method="POST", identity=caller.identity,
+                audit(
+                    request, route="mcp", method="POST", identity=caller.identity,
                     decision="deny", reason=err.code, tools=tools,
                 )
                 # Answer in-protocol so the calling model reads the reason as a tool
@@ -439,7 +478,9 @@ def create_app(
 
         try:
             # In a worker thread: a verified field means a warehouse query, and the ledger may be a database.
-            decision, recorded, on_record = await run_in_threadpool(decide)
+            with telemetry.tracer.start_as_current_span("policy.decide") as span:
+                span.set_attribute("aoa.action", action)
+                decision, recorded, on_record = await run_in_threadpool(decide)
         except LedgerError as err:
             return refuse(request, as_guardrail(err), "/policy/evaluate", caller)
         except Exception:   # noqa: BLE001 - a proposal the engine cannot decide is refused, and audited
@@ -448,8 +489,8 @@ def create_app(
                 request, GuardrailError(500, "policy_error", "The proposal could not be decided; nothing was authorised."),
                 "/policy/evaluate", caller,
             )
-        app.state.audit.write(
-            request_id=request.state.request_id, route="/policy/evaluate", method="POST", identity=caller.identity,
+        audit(
+            request, route="/policy/evaluate", method="POST", identity=caller.identity,
             role=caller.role, decision=decision.decision, action=decision.action, decision_id=decision.decision_id,
             reasons=on_record.reasons, policy_version=decision.policy_version, mode=decision.mode,
             would_have=decision.would_have, repeat_of=decision.repeat_of, params=recorded,
@@ -519,8 +560,8 @@ def create_app(
             record = await run_in_threadpool(app.state.ledger.resolve, decision_id, caller.identity, verdict, note)
         except (GuardrailError, LedgerError) as err:
             return refuse(request, as_guardrail(err), route, caller)
-        app.state.audit.write(
-            request_id=request.state.request_id, route=route, method="POST", identity=caller.identity, role=caller.role,
+        audit(
+            request, route=route, method="POST", identity=caller.identity, role=caller.role,
             decision=verdict, action=record["action"], decision_id=decision_id,
         )
         return JSONResponse(record, headers={"x-aoa-request-id": request.state.request_id})
@@ -543,8 +584,8 @@ def create_app(
             record = await run_in_threadpool(app.state.ledger.outcome, decision_id, caller.identity, status, detail)
         except (GuardrailError, LedgerError) as err:
             return refuse(request, as_guardrail(err), route, caller)
-        app.state.audit.write(
-            request_id=request.state.request_id, route=route, method="POST", identity=caller.identity, role=caller.role,
+        audit(
+            request, route=route, method="POST", identity=caller.identity, role=caller.role,
             decision=status, action=record["action"], decision_id=decision_id,
         )
         return JSONResponse(record, headers={"x-aoa-request-id": request.state.request_id})

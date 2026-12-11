@@ -9,7 +9,7 @@ COPY requirements.txt .
 # Every package pinned with hashes (compiled from requirements.in); pip refuses anything else.
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
-COPY app.py ./
+COPY app.py telemetry.py ./
 
 RUN useradd --system --uid 10002 --home /app aoa
 USER aoa

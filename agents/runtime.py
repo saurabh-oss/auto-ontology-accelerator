@@ -122,13 +122,24 @@ def load_credentials(identity: str) -> str:
 
 
 class Gateway:
-    """Every call carries the caller's own token and declares the identity it acts as."""
+    """Every call carries the caller's own token and declares the identity it acts as.
+
+    One run is one trace: every call sends a W3C ``traceparent`` with the run's
+    trace id, which the gateway writes into each audit line and, with
+    OpenTelemetry on, makes the parent of its spans.
+    """
 
     def __init__(self, email: str, token: str) -> None:
         self.email = email
+        self.trace_id = os.urandom(16).hex()
+
+        def tag(request: httpx.Request) -> None:
+            request.headers["traceparent"] = f"00-{self.trace_id}-{os.urandom(8).hex()}-01"
+
         self._http = httpx.Client(
             base_url=GATEWAY, timeout=httpx.Timeout(900.0, connect=10.0),
             headers={"x-api-key": token, "x-auto-ontology-user-id": email},
+            event_hooks={"request": [tag]},
         )
 
     def get(self, path: str, **params: str) -> httpx.Response:
@@ -255,7 +266,7 @@ def main(agent: ModuleType) -> int:
     email = spec["agent"]["identity"]
     gateway = Gateway(email, load_credentials(email))
     print(f"=== {spec['title']} ===")
-    print(f"identity: {email}   gateway: {GATEWAY}   evidence: {args.evidence}\n")
+    print(f"identity: {email}   gateway: {GATEWAY}   evidence: {args.evidence}   trace: {gateway.trace_id}\n")
 
     usage = gateway.get("/usage")
     if usage.status_code != 200:

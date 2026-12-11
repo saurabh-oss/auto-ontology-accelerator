@@ -1,10 +1,10 @@
 name: ci
 
-# Runs the checks that need neither NVIDIA Auto Ontology nor a model key:
-# the gateway's guardrail tests, the model gate's tests, the three contract
-# checks - KPI packs against their golden values, action policies against their
-# scenarios, and workflow contracts rehearsed on the synthetic warehouse - and
-# the bash command line and the Helm chart.
+# Runs the checks that need no model key: the gateway's guardrail tests, the
+# model gate's tests, the three contract checks - KPI packs against their golden
+# values, action policies against their scenarios, and workflow contracts
+# rehearsed on the synthetic warehouse - the bash command line and the Helm
+# chart, and an end-to-end run on Kubernetes with upstream's published release.
 
 on:
   push:
@@ -96,7 +96,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Lint the bash command line
-        run: docker run --rm -v "$PWD:/w:ro" koalaman/shellcheck:stable@sha256:c9a9cafadb136460fb5a362f6d111427486be1762adb3493d80a56a53c1cc00f -x /w/scripts/aoa
+        run: docker run --rm -v "$PWD:/w:ro" koalaman/shellcheck:stable@sha256:c9a9cafadb136460fb5a362f6d111427486be1762adb3493d80a56a53c1cc00f -x /w/scripts/aoa /w/deploy/test/e2e-k3s.sh
       - name: Run it with bash 3.2, the version macOS ships
         run: |
           docker run --rm -v "$PWD:/src:ro" bash:3.2@sha256:c96e207d53f6a1cd1758e53319fb534940b0715547f0db50b498e36db743015a bash -c '
@@ -120,7 +120,18 @@ jobs:
             render --set gateway.tls.secretName=gw-tls --set ingress.enabled=true \
               --set ingress.app.host=app.example.com --set ingress.app.tlsSecretName=app-tls \
               --set ingress.gateway.host=gw.example.com --set ingress.gateway.tlsSecretName=gw-tls
-            render --set secrets.existingSecret=mine --set upstream.secret.create=false
+            render --set secrets.existingSecret=mine --set upstream.secret.create=false \
+              --set observability.otlpEndpoint=http://otel-collector:4318 --set observability.headersSecret.name=otel
             render --set networkPolicies.enabled=false --set demoData.enabled=false --set agents=null --set gateway.replicas=1
             # A missing required value must stop the install.
             ! helm template aoa $C > /dev/null 2>&1'
+
+  e2e:
+    name: End to end on Kubernetes (k3s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Both charts on a throwaway k3s cluster; bootstrap, agents, a ruling, repeats,
+      # NetworkPolicy probes, an MCP sign-in and trace export. Placeholder model key.
+      - run: deploy/test/e2e-k3s.sh

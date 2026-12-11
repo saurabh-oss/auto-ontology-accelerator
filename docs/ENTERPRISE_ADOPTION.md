@@ -164,9 +164,9 @@ Until now everything is read-only. This phase lets an agent propose a change in 
 | Kubernetes deployment of the gateway, model gate, MCP server, bootstrap and agents | **Verified here** on one single-node test cluster: a Helm chart beside upstream's, with TLS at the ingress and in the gateway pod, NetworkPolicies, two gateway replicas on a shared ledger. Not run with a real model key or on several nodes; the accelerator's images must be built and pushed by you. See [KUBERNETES.md](KUBERNETES.md) (R14) |
 | Your definitions kept apart from this code | **Verified here:** packs, policies, workflows, agents and `sources.yaml` are read from `AOA_CONTENT_DIR`, and the synthetic warehouse is optional (`AOA_DEMO_DATA=false`). See [PRODUCTION.md](PRODUCTION.md) |
 | Secrets | **In upstream:** HashiCorp Vault for connection credentials. Without it, credentials are stored unencrypted in Auto Ontology's Postgres. **Verified here** on Kubernetes: the chart uses Secrets you supply instead of generating them (tested with a Secret created by hand, which is what External Secrets or a Vault operator would create; neither operator has been run), and the bootstrap keeps tokens in Secrets |
-| Tracing and metrics | **To build** (R10). The gateway writes structured audit lines only |
-| Cost budgets | **To build** (R5). Budgets count calls, not tokens or warehouse spend |
-| End-to-end tests in CI | **To build** (R12). CI runs unit tests, the contract checks, and lint and schema checks of the command line and the chart; nothing starts the full stack |
+| Tracing and metrics | **Verified here** on a test cluster: the gateway and model gate export OpenTelemetry traces and metrics over OTLP/HTTP when a collector is named, and one agent run is one trace. Checked against a collector's debug output, not a tracing backend; no dashboards are provided (R10) |
+| Cost budgets | **Partly built.** The model gate counts provider-reported tokens per model (tested, not yet run with a real key). Budgets still count calls: tokens cannot be charged to a caller, because upstream sends no identity with its model calls, and warehouse spend is not measured (R5) |
+| End-to-end tests in CI | **Verified here:** a k3s cluster with both charts, the bootstrap, both agents, a ruling, repeats, NetworkPolicy probes, an MCP sign-in and trace export, from a clean start; CI runs it on every push. Nothing that needs a model key, and not the Compose stack (R12) |
 | Scripts for Linux and macOS | **Verified here** in part (R11): `scripts/aoa` in bash, checked under bash 3.2 and run against Compose and Kubernetes; not yet run on a Mac or to build a whole Compose stack on Linux |
 | The model gate | Optional outside the free tier. Keep it if you want one place that sees and paces every model call; otherwise point upstream at your endpoint directly |
 
@@ -205,7 +205,7 @@ Ordered by when the plan above needs it.
 | 7 | Shared store for call budgets (daily totals and the ledger are shared, **verified here**) | Phase 2 | R6 |
 | 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |
 | 9 | Approval tool connected to the gateway's decision ledger (signed-in approvers are accepted, **verified here** in tests); identity-provider groups as approver roles; real action connectors | Phase 3 | R9, R9c |
-| 10 | Tracing, cost budgets, integration tests; the Kubernetes chart run on a production-like cluster with a real model key (it is **verified here** on a test cluster) | Phase 4 | R5, R10, R12, R14 |
+| 10 | Token budgets per caller (needs upstream to pass the caller with its model calls) and warehouse-spend accounting; dashboards and a real tracing backend (export is **verified here** against a test collector); end-to-end tests with a model key; the Kubernetes chart on a production-like cluster with a real model key (it is **verified here** on a test cluster) | Phase 4 | R5, R10, R12, R14 |
 
 Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number.
 

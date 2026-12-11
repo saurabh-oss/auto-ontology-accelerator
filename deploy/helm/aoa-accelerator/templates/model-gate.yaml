@@ -51,6 +51,7 @@ spec:
             - {name: AOA_MODEL_BURST, value: {{ .Values.modelGate.burst | quote }}}
             - {name: AOA_MODEL_MAX_RETRY_WAIT_S, value: {{ .Values.modelGate.maxRetryWaitSeconds | quote }}}
             - {name: AOA_MODEL_MIN_MAX_TOKENS, value: {{ .Values.modelGate.minMaxTokens | quote }}}
+            {{- include "aoa.otelEnv" (dict "root" . "service" "aoa-model-gate") | nindent 12 }}
           readinessProbe:
             httpGet: {path: /health, port: http}
             periodSeconds: 10

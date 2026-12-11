@@ -220,9 +220,10 @@ def gateway(tmp_path: Path):
             decision_ledger=str(tmp_path / "decisions.jsonl"), sign_in_roles=str(people),
         )
         lookup = overrides.pop("lookup", None)
+        telemetry = overrides.pop("telemetry", None)
         values.update(overrides)
         upstream = FakeUpstream()
-        client = TestClient(create_app(Settings(**values), httpx.MockTransport(upstream), lookup))
+        client = TestClient(create_app(Settings(**values), httpx.MockTransport(upstream), lookup, telemetry))
         client.__enter__()
         return client, upstream, tmp_path / "audit.jsonl"
 
@@ -1149,3 +1150,94 @@ def test_replay_reports_a_tightened_bound(tmp_path):
               "decision": decision.decision, "would_have": decision.would_have}
     tighter = write_policy(tmp_path, POLICY.replace("max: 5000", "max: 1000"), "tighter")
     assert replay([record], str(tighter))["campaign_budget_shift"]["newly_escalated"] == 1
+
+
+# -- tracing and metrics ---------------------------------------------------------
+TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+TRACEPARENT = {"traceparent": f"00-{TRACE_ID}-00f067aa0ba902b7-01"}
+
+
+def recorded_telemetry():
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from telemetry import Telemetry
+
+    spans, reader = InMemorySpanExporter(), InMemoryMetricReader()
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(SimpleSpanProcessor(spans))
+    return Telemetry(tracer_provider, MeterProvider(metric_readers=[reader])), spans, reader
+
+
+def counted(reader, name: str) -> dict[tuple, int]:
+    totals: dict[tuple, int] = {}
+    for resource in reader.get_metrics_data().resource_metrics:
+        for scope in resource.scope_metrics:
+            for metric in scope.metrics:
+                if metric.name == name:
+                    for point in metric.data.data_points:
+                        totals[tuple(sorted(point.attributes.items()))] = point.value
+    return totals
+
+
+def test_telemetry_is_off_unless_an_endpoint_is_configured():
+    from telemetry import configured
+
+    assert not configured({})
+    assert configured({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"})
+    assert configured({"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://collector:4318/v1/traces"})
+    assert not configured({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318", "OTEL_SDK_DISABLED": "true"})
+
+
+def test_a_callers_trace_id_reaches_the_audit_line_with_export_off(gateway):
+    client, _, audit = gateway()
+    response = client.post("/policy/evaluate", json=shift(), headers={**AGENT, **TRACEPARENT})
+    assert response.headers["x-aoa-trace-id"] == TRACE_ID
+    line = json.loads(audit.read_text().splitlines()[-1])
+    assert line["trace_id"] == TRACE_ID and line["decision_id"] == response.json()["decision_id"]
+    # Without a traceparent, or with a malformed one, no trace id is invented.
+    plain = client.post("/policy/evaluate", json=shift(target_campaign="CMP-1002"),
+                        headers={**AGENT, "traceparent": "00-not-a-trace-01"})
+    assert "x-aoa-trace-id" not in plain.headers
+    assert "trace_id" not in json.loads(audit.read_text().splitlines()[-1])
+
+
+def test_a_proposal_is_traced_and_counted_without_its_parameters(gateway):
+    telemetry, spans, reader = recorded_telemetry()
+    client, _, _ = gateway(telemetry=telemetry)
+    decision = client.post("/policy/evaluate", json=shift(), headers={**AGENT, **TRACEPARENT}).json()
+    finished = {s.name: s for s in spans.get_finished_spans()}
+    server = finished["POST /policy/evaluate"]
+    assert format(server.context.trace_id, "032x") == TRACE_ID
+    assert server.attributes["enduser.id"] == "marketing.agent@example.com"
+    assert server.attributes["enduser.role"] == "marketing_agent"
+    assert server.attributes["aoa.decision"] == "AUTO_EXECUTE"
+    assert server.attributes["aoa.decision_id"] == decision["decision_id"]
+    assert finished["policy.decide"].parent.span_id == server.context.span_id
+    # Nothing the agent proposed, and no credential, is exported.
+    exported = json.dumps({k: list(v) if isinstance(v, tuple) else v for s in finished.values() for k, v in s.attributes.items()})
+    assert "CMP-1005" not in exported and "fct_crm_conv" not in exported and AGENT_TOKEN not in exported
+    proposals = counted(reader, "aoa.gateway.proposals")
+    assert proposals == {(("aoa.action", "campaign_budget_shift"), ("aoa.decision", "AUTO_EXECUTE"), ("aoa.mode", "enforce")): 1}
+
+
+def test_refusals_are_counted_by_reason(gateway):
+    telemetry, spans, reader = recorded_telemetry()
+    client, _, _ = gateway(telemetry=telemetry)
+    assert client.post("/policy/evaluate", json=shift()).status_code == 401
+    refusals = counted(reader, "aoa.gateway.refusals")
+    assert sum(refusals.values()) == 1 and all(dict(k)["aoa.route"] == "/policy/evaluate" for k in refusals)
+    requests = counted(reader, "aoa.gateway.requests")
+    assert any(dict(k)["http.response.status_code"] == 401 for k in requests)
+
+
+def test_upstream_sees_the_gateways_span_as_parent(gateway):
+    telemetry, spans, _ = recorded_telemetry()
+    client, upstream, _ = gateway(telemetry=telemetry)
+    assert client.post("/api/chat/completions", json={"question": "q"}, headers={**AGENT, **TRACEPARENT}).status_code == 200
+    sent = upstream.forwarded[-1].headers["traceparent"]
+    outgoing = next(s for s in spans.get_finished_spans() if s.name == "upstream")
+    assert sent == f"00-{TRACE_ID}-{outgoing.context.span_id:016x}-01"

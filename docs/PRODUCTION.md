@@ -13,6 +13,7 @@ The status has not changed: this is a proof of concept. It runs on one machine w
 | `AOA_MODEL_UPSTREAM`, `AOA_MODEL_UPSTREAM_RETRIEVAL` | build.nvidia.com | Where the model gate sends model calls |
 | `AOA_FIXTURE_DATABASE` | empty | A frozen copy of your warehouse that goldens and rehearsals are checked on (section 2) |
 | `AOA_LEDGER_STORE` | `file` | `postgres` keeps the decision ledger in a database that several gateways share (section 4) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty: no export | An OTLP/HTTP collector for the gateway's and model gate's traces and metrics (section 6) |
 
 ## 1. Keep your content apart from the code
 
@@ -147,6 +148,32 @@ A signed-in approver rules through the gateway's REST routes with their session 
 
 **Verified here:** in the test suite: a signed-in approver listed in the file sees the queue, reads the limits and rules, and is recorded by address and role; a listed address with an agent's role and an unlisted address are both refused as approvers, and so is everyone when the file is unreadable. The bootstrap wrote `people.json` with both contracts' approvers. A live ruling from a signed-in session has not been made.
 
+## 6. Send traces and metrics to your observability stack
+
+The gateway and the model gate export OpenTelemetry traces and metrics over OTLP/HTTP when a collector is named, and nothing otherwise. In `.env`:
+
+```ini
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.example:4318
+# Optional: headers your collector or vendor wants, and attributes for every signal.
+OTEL_EXPORTER_OTLP_HEADERS=api-key=...
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
+```
+
+Then `.\scripts\stack.ps1 up`. On Kubernetes, set `observability.otlpEndpoint` (and `resourceAttributes`, `headersSecret`) in the chart's values. The other standard `OTEL_*` variables (sampler, per-signal endpoints, `OTEL_SDK_DISABLED`) apply too. Only the HTTP protocol is installed, not gRPC.
+
+**One agent run is one trace.** Each run of an agent picks a trace id, prints it (`trace: ...` on its second line), and sends it with every call as a W3C `traceparent` header. The gateway makes its spans children of it, passes its own span on to upstream, and writes the trace id into each audit line, also when export is off. So `grep <trace id> var/audit/audit.jsonl` lists one run's questions, proposals and outcomes, and with a collector they appear as one trace.
+
+| From | Spans | Metrics |
+| --- | --- | --- |
+| Gateway | one per request, named by route, with the caller's identity and role, the decision, action, decision id and mode, the refusal reason; children for the call to upstream and for a policy decision | `aoa.gateway.requests` and `aoa.gateway.request.duration` (by route, method, status), `aoa.gateway.refusals` (by reason), `aoa.gateway.proposals` (by action, decision, mode), `aoa.gateway.rulings`, `aoa.gateway.outcomes` |
+| Model gate | one per model call, with the model, attempts, time queued and backing off, status, and the tokens the provider reported | `aoa.model_gate.calls` (by model, status), `aoa.model_gate.tokens` (by model, input or output), `aoa.model_gate.calls_without_usage`, `aoa.model_gate.rate_limited` (retried or returned), `aoa.model_gate.queue_wait` |
+
+Nothing an agent proposed goes out: no parameters, evidence SQL or reasons (a reason may quote a target), and no tokens or keys. The caller's identity does, as in the audit log; it is an agent's service address or a person's sign-in address.
+
+**Tokens are counted per model, not per person.** The model gate reads the `usage` figures the provider puts at the end of each reply (a JSON body, or the last event of a stream) and adds them up per model in `.\scripts\stack.ps1 models` as well as in the metrics. A streamed reply reports usage only if the caller asked for it; calls whose reply had none are counted as `replies_without_usage` rather than guessed. Tokens cannot be attributed to the person or agent whose question caused them: upstream sends no caller identity with its model calls. That is why budgets at the gateway still count calls ([GAPS.md](GAPS.md), R5).
+
+**Verified here:** in the test suites, with in-memory exporters: spans, attributes, parent trace and metrics for proposals, refusals and model calls; nothing proposed and no credential on any span; token counts from JSON replies, streamed replies and embeddings. Live, in the Kubernetes end-to-end test ([KUBERNETES.md](KUBERNETES.md)) with an OpenTelemetry collector: the marketing agent's run arrived as one trace, the gateway's spans carried identity, role, decision and decision id, the model gate exported a span for each of upstream's model calls, and the request, proposal, ruling and model-call metrics arrived. Every audit line carried the run's trace id. Not run: a real tracing or metrics backend, the Compose stack with a collector, and token counts on real replies (the test cluster's placeholder key gets every model call refused).
+
 ## What is not ready for production
 
 | Need | State | Open item |
@@ -161,5 +188,7 @@ A signed-in approver rules through the gateway's REST routes with their session 
 | Helper scripts for Linux and macOS | **Built:** `scripts/aoa`, bash 3.2 or later. Not yet run on a Mac, nor to build and run a whole Compose stack on Linux | R11 |
 | Secrets in a vault | **Built on Kubernetes:** the chart uses Secrets you supply (External Secrets, Vault; tested with one made by hand), and the bootstrap keeps tokens in Secrets. On Compose the bootstrap reads `.env`. Upstream supports HashiCorp Vault for its own connection credentials | R14 |
 | Real action connectors | **To build:** both sample actions write a line to a file | R9c |
+| Traces and metrics | **Built:** OpenTelemetry over OTLP/HTTP from the gateway and model gate (section 6). Run against a test collector, not a real backend; no dashboards | R10 |
+| Token and warehouse-cost budgets per caller | **To build:** tokens are counted per model; upstream sends no caller with its model calls | R5 |
 
 [ENTERPRISE_ADOPTION.md](ENTERPRISE_ADOPTION.md) puts these in the order an adoption would need them.

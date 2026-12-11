@@ -117,6 +117,7 @@ spec:
             # Written by the bootstrap Job; fingerprints and roles, never a token.
             - {name: AOA_AGENT_REGISTRY, value: /var/lib/aoa/agent-registry.json}
             - {name: AOA_SIGN_IN_ROLES, value: /var/lib/aoa/people.json}
+            {{- include "aoa.otelEnv" (dict "root" . "service" "aoa-gateway") | nindent 12 }}
             {{- if $tls }}
             - {name: UVICORN_SSL_CERTFILE, value: /tls/tls.crt}
             - {name: UVICORN_SSL_KEYFILE, value: /tls/tls.key}

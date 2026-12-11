@@ -144,6 +144,18 @@ gateway:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 512Mi}
 
+# OpenTelemetry: the gateway and the model gate export traces and metrics over
+# OTLP/HTTP when an endpoint is named, and nothing otherwise (docs/PRODUCTION.md).
+# ---------------------------------------------------------------------------
+observability:
+  otlpEndpoint: ""            # e.g. http://otel-collector.observability:4318
+  resourceAttributes: ""      # e.g. deployment.environment=production
+  # For a collector that wants a key: a Secret holding the headers in
+  # OTEL_EXPORTER_OTLP_HEADERS form (api-key=...).
+  headersSecret:
+    name: ""
+    key: ""
+
 # The warehouse the gateway's `verify` lookups and certified-SQL agents read,
 # with a read-only role. PostgreSQL only (docs/GAPS.md R13).
 warehouse:

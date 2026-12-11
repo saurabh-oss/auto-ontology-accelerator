@@ -175,6 +175,12 @@ Without that, Traefik answers 500 for the gateway's host. ingress-nginx has its 
 
 The model gate, the MCP server and upstream's own pods speak plain HTTP inside the namespace, as they do on Compose. The NetworkPolicies below limit who can reach them.
 
+**The gateway's public address must be HTTPS** unless it is `localhost`: upstream's web app refuses to start when `mcpPublicUrl` is plain HTTP on any other host (`MCP resource URL must use HTTPS, except for localhost or loopback IP development URLs`). A cluster reached only from inside, as in the end-to-end test, therefore needs the gateway's in-pod TLS.
+
+## Traces and metrics
+
+Set `observability.otlpEndpoint` to an OTLP/HTTP collector, for example `http://otel-collector.observability:4318`, and the gateway and model gate export traces and metrics to it ([PRODUCTION.md](PRODUCTION.md), section 6, lists them). `observability.resourceAttributes` adds attributes such as `deployment.environment=production`, and `observability.headersSecret` names a Secret key holding `OTEL_EXPORTER_OTLP_HEADERS` for a collector that wants a key. Only the agents have egress rules, so the gateway and model gate can reach a collector anywhere. Without an endpoint nothing is exported, and each audit line still carries the trace id of the agent run it belongs to.
+
 ## Network isolation
 
 With `networkPolicies.enabled` (the default), the chart installs the cluster version of the Compose overlay's networks:
@@ -201,6 +207,7 @@ On k3s's built-in network policy controller, the rules took effect about a secon
 | Run an agent now | `scripts/aoa k8s agent <workflow>` |
 | See and rule on escalations | `scripts/aoa k8s approve list` · `approve <id>` · `reject <id>` (add `--note "..."`) |
 | Autonomy scorecard | `scripts/aoa k8s autonomy` |
+| Follow one agent run | the agent's log prints `trace: <id>`; `kubectl logs -l app.kubernetes.io/component=gateway \| grep <id>` gives its audit lines, and a collector shows it as one trace |
 | Audit lines | `kubectl logs -l app.kubernetes.io/component=gateway --prefix` (one JSON line per decision, from each replica) |
 | Upgrade the accelerator | `helm upgrade aoa deploy/helm/aoa-accelerator -n aoa --reuse-values --set images.gateway.tag=...`. The setup Jobs run again: the ledger's changes nothing that exists, and the demo warehouse is regenerated only if its dates have gone stale |
 
@@ -210,7 +217,7 @@ The two sample actions write a line to a file inside the agent's pod, which disa
 
 ## What has been run
 
-On 10 and 11 December 2026, on a single-node k3s cluster (Kubernetes 1.37.3, Traefik 3.7, k3s's built-in network policy controller) in Docker on Windows 11. Upstream's published 1.3.0 chart and images; this repository's images built from the working tree; the worked example's content; a placeholder model key, never a real one.
+On 10 and 11 December 2026, on single-node k3s clusters (Kubernetes 1.37.3, Traefik 3.7, k3s's built-in network policy controller) in Docker on Windows 11. Upstream's published 1.3.0 chart and images; this repository's images built from the working tree; the worked example's content; a placeholder model key, never a real one.
 
 | Check | Result |
 | --- | --- |
@@ -221,10 +228,12 @@ On 10 and 11 December 2026, on a single-node k3s cluster (Kubernetes 1.37.3, Tra
 | Agents through the gateway | Marketing: one shift ran unattended ($4,357.08) and one was escalated ($29,117.01). Onboarding in shadow mode: four escalations. Run again: every repeat recognised, with the escalation answered by the existing request |
 | Two gateway replicas | Both served requests and recognised each other's decisions from the shared ledger |
 | Content updates | A policy changed through `k8s content` was in force on both replicas 69 seconds later, without a restart; a content directory outside the repository was used the same way |
-| Approvals and scorecard | `approve list` and `autonomy` as Jobs; a note with spaces, quotes and non-ASCII characters reached the tool intact, from bash and from Windows PowerShell 5.1. No escalation was ruled on |
+| Approvals and scorecard | `approve list` and `autonomy` as Jobs; a note with spaces, quotes and non-ASCII characters reached the tool intact, from bash and from Windows PowerShell 5.1. In the end-to-end test, an escalation of the test's own was approved and carried out |
 | NetworkPolicies | An agent pod reached the gateway and Postgres, and not upstream's backend, ingestion or frontend, the MCP server, the model gate or the internet. A pod of no component reached the gateway, and not Postgres, the MCP server, upstream's backend or the model gate. See the note on timing above |
 | Model routing | 334 requests from upstream's pods went through the model gate (model listings, chat completions, embeddings), paced at 35 a minute; the provider refused the model calls, because the key was a placeholder |
 | TLS | Agents and operator Jobs over in-pod HTTPS, verifying the CA. Through Traefik with a test CA: the web UI and the gateway over HTTPS, the MCP resource metadata naming the public `https://` addresses, an anonymous MCP request refused with 401, and the gateway reached over verified HTTPS behind Traefik with a `ServersTransport` |
+| End-to-end test | `deploy/test/e2e-k3s.sh` passed from a clean start on 11 December 2026 (28 minutes, most of it downloading upstream's images), and CI runs it on every push. With the gateway on in-pod HTTPS and a test CA, it checks: the bootstrap; both agents' decisions and amounts as above; the escalated shift in the approver's queue, approved through `approve`, and carried out on the next run; both marketing shifts then refused as repeats and the four onboarding requests answered by the open ones; the scorecard; the NetworkPolicy probes above, with every target name checked to exist; the MCP smoke test (discovery, registration, PKCE, a spoofed identity refused, `tools/list`, `check_readiness` ready, one tool call charged); and the telemetry below |
+| Traces and metrics | With `observability.otlpEndpoint` pointed at an OpenTelemetry collector (debug exporter): the marketing agent's run arrived as one trace; the gateway's proposal spans carried identity, role, decision, decision id and mode, and no proposal parameters; the model gate exported a span for each of upstream's model calls (190 in one run, 161 of them refused by the provider for the placeholder key); the request, proposal, ruling and model-call metrics arrived; every audit line carried the run's trace id |
 | Existing Secrets | Switching to `secrets.existingSecret` (a Secret made by hand; no External Secrets or Vault operator was run) and `upstream.secret.create: false` on a running release: the chart's Secret was removed, upstream's was kept, the gateway used the new one and the ledger stayed readable |
 
-Not run on Kubernetes: semantic compilation, KPI pack registration, question answering and reranking (they need a real model key), `ontology` mode for agents, an MCP client signing in through the gateway, a ruling on an escalation, the bootstrap with `extraEnvFrom`, ingress-nginx, cert-manager, other network plugins, more than one node, and a cluster upgrade. On Compose, compilation, question answering and `ontology` mode have been run (README, "What has been verified").
+Not run on Kubernetes: semantic compilation, KPI pack registration, question answering and reranking (they need a real model key), `ontology` mode for agents, a rejection, the bootstrap with `extraEnvFrom`, ingress-nginx, cert-manager, other network plugins, more than one node, and a cluster upgrade. On Compose, compilation, question answering and `ontology` mode have been run (README, "What has been verified").

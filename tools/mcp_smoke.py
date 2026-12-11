@@ -12,6 +12,9 @@ host, since OAuth uses the browser-facing URLs:
 
     pip install httpx
     python tools/mcp_smoke.py
+
+APP_URL, AUTO_ONTOLOGY_MCP_PUBLIC_URL and the admin's e-mail and password are
+read from the environment first, so it also runs in a pod (deploy/test/e2e-k3s.sh).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -31,10 +35,14 @@ REDIRECT = "http://127.0.0.1:8787/callback"
 
 
 def env(name: str) -> str:
-    for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
+    """From the environment (as in a pod), else from .env."""
+    if os.environ.get(name):
+        return os.environ[name]
+    dotenv = ROOT / ".env"
+    for line in dotenv.read_text(encoding="utf-8").splitlines() if dotenv.exists() else []:
         if line.startswith(name + "="):
             return line.split("=", 1)[1].strip()
-    raise SystemExit(f"{name} missing from .env")
+    raise SystemExit(f"{name} is neither in the environment nor in .env")
 
 
 SMOKE_USER = "mcp.smoke@example.com"

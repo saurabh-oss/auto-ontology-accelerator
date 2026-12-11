@@ -57,6 +57,22 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* OpenTelemetry settings, when an OTLP endpoint is named. Call with (dict "root" . "service" "aoa-gateway"). */}}
+{{- define "aoa.otelEnv" -}}
+{{- $o := .root.Values.observability -}}
+{{- if $o.otlpEndpoint -}}
+- {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $o.otlpEndpoint | quote }}}
+- {name: OTEL_SERVICE_NAME, value: {{ .service | quote }}}
+{{- if $o.resourceAttributes }}
+- {name: OTEL_RESOURCE_ATTRIBUTES, value: {{ $o.resourceAttributes | quote }}}
+{{- end }}
+{{- if $o.headersSecret.name }}
+- name: OTEL_EXPORTER_OTLP_HEADERS
+  valueFrom: {secretKeyRef: {name: {{ $o.headersSecret.name | quote }}, key: {{ $o.headersSecret.key | default "headers" | quote }}}}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{- define "aoa.imagePullSecrets" -}}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:
