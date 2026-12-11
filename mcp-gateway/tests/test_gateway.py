@@ -29,12 +29,18 @@ UNREGISTERED_TOKEN = "auto_ontology_someone_elses_token"
 REVOKED_TOKEN = "auto_ontology_revoked_token"
 APPROVER_TOKEN = "auto_ontology_approver_live_token"
 OTHER_AGENT_TOKEN = "auto_ontology_other_agent_live_token"
+# A token minted by an upstream administrator other than the bootstrap admin, and registered.
+ADMIN_API_TOKEN = "auto_ontology_second_admin_token"
 LIVE_TOKENS = {AGENT_TOKEN, APPROVER_TOKEN, OTHER_AGENT_TOKEN}
 
 OAUTH_USERS = {
     "oauth-ana": {"sub": "user-ana", "email": "ana@example.com"},
     "oauth-admin": {"sub": "user-admin", "email": "admin@example.com"},
+    "oauth-second-admin": {"sub": "user-admin-2", "email": "data.lead@example.com"},
+    "oauth-no-email": {"sub": "user-anon"},
+    "oauth-flaky": {"sub": "user-flaky", "email": "flaky@example.com"},
 }
+ADMIN_SESSIONS = {"oauth-admin", "oauth-second-admin"}
 
 POLICY = """
 version: 2
@@ -151,9 +157,15 @@ class FakeUpstream:
         if path == "/api/auth/oauth2/userinfo":
             user = OAUTH_USERS.get(bearer)
             return httpx.Response(200, json=user) if user else httpx.Response(401, json={"error": "invalid_token"})
-        if path == "/api/semantic-compilation/status" and request.headers.get("x-aoa-request-id") is None:
-            # Token liveness probe from the gateway itself.
-            return httpx.Response(200 if api_key in LIVE_TOKENS else 401, json={"calculated": True})
+        if path == "/api/configurations/pii-detection" and request.headers.get("x-aoa-request-id") is None:
+            # The gateway's role probe: upstream lets only administrators read this.
+            if api_key:
+                status = 200 if api_key == ADMIN_API_TOKEN else 403 if api_key in LIVE_TOKENS else 401
+            elif bearer == "oauth-flaky":
+                status = 500
+            else:
+                status = 200 if bearer in ADMIN_SESSIONS else 403 if bearer in OAUTH_USERS else 401
+            return httpx.Response(status, json={"enabled": True} if status == 200 else {"error": "Forbidden"})
         if path.startswith("/.well-known/oauth-protected-resource"):
             return httpx.Response(200, json={"resource": "http://localhost:8080/mcp", "authorization_servers": [API + "/"]})
 
@@ -181,6 +193,7 @@ def gateway(tmp_path: Path):
             token_fingerprint(REVOKED_TOKEN): {"identity": "old.agent@example.com", "role": "marketing_agent"},
             token_fingerprint(APPROVER_TOKEN): {"identity": "ops.approver@example.com", "role": "marketing_ops_approver"},
             token_fingerprint(OTHER_AGENT_TOKEN): {"identity": "other.agent@example.com", "role": "marketing_agent"},
+            token_fingerprint(ADMIN_API_TOKEN): {"identity": "data.lead@example.com", "role": "marketing_agent"},
         }), encoding="utf-8")
         packs = tmp_path / "packs"
         packs.mkdir(exist_ok=True)
@@ -254,6 +267,34 @@ def test_admin_identity_cannot_be_used_for_agent_traffic(gateway):
     admin = {"authorization": "Bearer oauth-admin", "x-auto-ontology-user-id": "admin@example.com"}
     assert client.post("/mcp", json=tool_call(), headers=admin).json()["error"] == "identity_blocked"
     assert upstream.forwarded == []
+
+
+def test_any_upstream_administrator_is_refused_not_only_the_bootstrap_admin(gateway):
+    """Upstream, not an e-mail list, says who is an administrator."""
+    client, upstream, _ = gateway()
+    session = {"authorization": "Bearer oauth-second-admin", "x-auto-ontology-user-id": "data.lead@example.com"}
+    token = {"x-api-key": ADMIN_API_TOKEN, "x-auto-ontology-user-id": "data.lead@example.com"}
+    assert client.post("/mcp", json=tool_call(), headers=session).json()["error"] == "identity_blocked"
+    for route in ("/api/chat/completions", "/policy/evaluate"):
+        refused = client.post(route, json={"question": "q"}, headers=token)
+        assert refused.status_code == 403 and refused.json()["error"] == "identity_blocked"
+    assert upstream.forwarded == []
+
+
+def test_a_sign_in_that_does_not_reveal_an_email_is_refused(gateway):
+    client, upstream, _ = gateway()
+    response = client.post(
+        "/mcp", json=tool_call(), headers={"authorization": "Bearer oauth-no-email", "x-auto-ontology-user-id": "user-anon"}
+    )
+    assert response.status_code == 401 and response.json()["error"] == "email_required"
+    assert upstream.forwarded == []
+
+
+def test_a_caller_whose_role_cannot_be_confirmed_is_refused(gateway):
+    client, upstream, _ = gateway()
+    flaky = {"authorization": "Bearer oauth-flaky", "x-auto-ontology-user-id": "flaky@example.com"}
+    response = client.post("/mcp", json=tool_call(), headers=flaky)
+    assert response.status_code == 502 and upstream.forwarded == []
 
 
 def test_invalid_session_is_rejected(gateway):
@@ -562,6 +603,92 @@ def test_a_certified_action_must_say_what_its_evidence_reads(gateway):
     assert decision["decision"] == "DENY" and "evidence.reads" in decision["reasons"][0]
 
 
+# -- what a proposal may carry ------------------------------------------------------------
+@pytest.mark.parametrize(
+    "target", ["cmp-1005", "\uff23\uff2d\uff30-1005", "CMP-1005\u200b", " CMP-1005 "],
+    ids=["other case", "full-width letters", "zero-width space", "padded"],
+)
+def test_a_shift_to_the_same_campaign_written_differently_is_denied(gateway, target):
+    client, _, _ = gateway()
+    assert propose(client, target_campaign=target)["decision"] == "DENY"
+
+
+@pytest.mark.parametrize(
+    "again, fragment",
+    [("cmp-1001", "Already decided"), ("\uff23\uff2d\uff30-1001", "Already decided"),
+     ("CMP-1001\u200b", "no invisible characters"), ("CMP\u200d-1001", "no invisible characters")],
+    ids=["other case", "full-width letters", "zero-width space", "zero-width joiner"],
+)
+def test_a_repeat_is_recognised_however_the_target_is_written(gateway, again, fragment):
+    client, _, _ = gateway()
+    first = propose(client)
+    client.post(f"/decisions/{first['decision_id']}/outcome", json={"status": "executed"}, headers=AGENT)
+    second = propose(client, target_campaign=again)
+    assert second["decision"] == "DENY" and fragment in second["reasons"][0], second["reasons"]
+
+
+def test_a_repeat_is_recognised_when_the_target_is_an_email_address(gateway, tmp_path):
+    """The ledger stores addresses redacted, so repeats are matched on keyed fingerprints."""
+    policy = POLICY + """
+  nudge_owner:
+    allowed_roles: [marketing_agent]
+    approver_roles: [marketing_ops_approver]
+    fields: {owner: {type: string}}
+    duplicate: {same: [owner], within_hours: 24}
+    evidence: {required: false, certified: false}
+"""
+    client, _, _ = gateway(policy_text=policy)
+    nudge = lambda c, who: c.post(  # noqa: E731
+        "/policy/evaluate", json={"action": "nudge_owner", "params": {"owner": who}}, headers=AGENT).json()
+    assert nudge(client, "jane.doe@northfield.example")["decision"] == "AUTO_EXECUTE"
+    assert nudge(client, "Jane.Doe@northfield.example")["decision"] == "DENY"
+    assert nudge(client, "sam.lee@northfield.example")["decision"] == "AUTO_EXECUTE"
+    assert "northfield" not in (tmp_path / "decisions.jsonl").read_text()
+    assert all("keys" not in d for d in client.get("/decisions", headers=AGENT).json()["decisions"])
+    restarted, _, _ = gateway(policy_text=policy)
+    assert nudge(restarted, "jane.doe@northfield.example")["decision"] == "DENY"
+
+
+def test_undeclared_fields_are_refused_and_never_recorded(gateway, tmp_path):
+    client, _, audit = gateway()
+    decision = propose(client, execute_also="CMP-9999 entire budget")
+    assert decision["decision"] == "DENY" and decision["reasons"][0].startswith("Undeclared field(s): execute_also.")
+    assert "CMP-9999" not in (tmp_path / "decisions.jsonl").read_text() and "CMP-9999" not in audit.read_text()
+
+
+def test_proposals_are_bounded_in_size_and_number(gateway):
+    client, _, _ = gateway(max_proposals=3)
+    assert propose(client, rationale="x" * 5000)["decision"] == "DENY"
+    huge = b'{"action": "campaign_budget_shift", "params": {"rationale": "' + b"y" * 300_000 + b'"}}'
+    too_big = client.post("/policy/evaluate", content=huge, headers={**AGENT, "content-type": "application/json"})
+    assert too_big.status_code == 413 and too_big.json()["error"] == "too_large"
+    assert propose(client)["decision"] == "AUTO_EXECUTE"
+    propose(client, target_campaign="CMP-1002")
+    refused = client.post("/policy/evaluate", json=shift(target_campaign="CMP-1003"), headers=AGENT)
+    assert refused.status_code == 429 and refused.json()["error"] == "proposal_budget_exceeded"
+    assert client.post("/policy/evaluate", json=shift(), headers=OTHER_AGENT).json()["decision"] == "AUTO_EXECUTE"
+
+
+def test_a_number_too_large_for_a_float_is_denied_and_recorded(gateway, tmp_path):
+    client, _, _ = gateway()
+    decision = propose(client, shift_amount_usd=10**400)
+    assert decision["decision"] == "DENY" and "shift_amount_usd must be a positive number" in decision["reasons"][0]
+    assert decision["decision_id"] in (tmp_path / "decisions.jsonl").read_text()
+
+
+def test_a_proposal_the_engine_cannot_decide_is_refused_and_audited(gateway, tmp_path):
+    client, _, audit = gateway()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    client.app.state.policy.evaluate = broken
+    response = client.post("/policy/evaluate", json=shift(), headers=AGENT)
+    assert response.status_code == 500 and response.json()["error"] == "policy_error"
+    assert '"reason":"policy_error"' in audit.read_text()
+    assert not (tmp_path / "decisions.jsonl").exists() or "AUTO_EXECUTE" not in (tmp_path / "decisions.jsonl").read_text()
+
+
 # -- declared actions: shape, shadow mode, scenarios ------------------------------------
 def test_a_new_action_needs_only_yaml(gateway):
     """An action the engine has never heard of is governed by declaring it."""
@@ -610,6 +737,8 @@ def test_shadow_mode_sends_everything_to_a_human_and_records_what_would_have_run
         ("      shift_amount_usd: {type: number, min_exclusive: 0}|      shift_amount_usd: {type: money}", "needs a type"),
         ("      within_hours: 24|      within_hours: 0", "'duplicate' needs"),
         ("      same: [source_campaign, target_campaign]|      same: [source_campaign, touches_pii_segment]", "not a declared required field"),
+        ("      rationale: {type: string}|      rationale: {type: string, max_length: -1}", "max_length"),
+        ("      rationale: {type: string}|      rationale: {type: string}\n      evidence_sql: {type: string}", "is not a field"),
     ],
 )
 def test_a_malformed_policy_denies_instead_of_guessing(gateway, broken, complaint):

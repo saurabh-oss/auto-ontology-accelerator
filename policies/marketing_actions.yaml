@@ -157,6 +157,18 @@ actions:
       - name: moving a campaign's budget to itself is refused
         change: {target_campaign: CMP-1005}
         expect: DENY
+      - name: the same campaign written in lower case is still the same campaign
+        change: {target_campaign: cmp-1005}
+        expect: DENY
+        reason: must differ
+      - name: a campaign id carrying an invisible character is refused
+        change: {target_campaign: "CMP-1039\u200b"}
+        expect: DENY
+        reason: no invisible characters
+      - name: a field the action does not declare is refused
+        change: {execute_also: CMP-1039}
+        expect: DENY
+        reason: Undeclared field
       - name: moving more than the source campaign has is refused
         change: {shift_amount_usd: 200000}
         expect: DENY

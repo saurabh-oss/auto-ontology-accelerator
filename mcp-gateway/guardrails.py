@@ -27,8 +27,12 @@ logger = logging.getLogger("aoa.gateway")
 
 API_TOKEN_PREFIX = "auto_ontology_"
 USERINFO_PATH = "/api/auth/oauth2/userinfo"
-# Cheapest authenticated read upstream offers; used only to check an API token is live.
-TOKEN_PROBE_PATH = "/api/semantic-compilation/status"
+# A read upstream allows administrators only (permission ``pii: read``), with no side
+# effects. Asked with the caller's own credential it answers 200 for an administrator,
+# 403 for any other valid credential and 401 for one that is not valid, so it both
+# proves an API token is live and tells the gateway whether the caller is an admin.
+ROLE_PROBE_PATH = "/api/configurations/pii-detection"
+ADMIN_REFUSED = "Administrative accounts may not act through the gateway. Use a non-admin account or agent token."
 IDENTITY_HEADER = "x-auto-ontology-user-id"
 # Headers that carry a credential. A request may carry exactly one of them, once.
 CREDENTIAL_HEADERS = ("x-api-key", "authorization")
@@ -205,11 +209,10 @@ class IdentityResolver:
                 403, "token_not_registered",
                 "This API token is not registered for agent use with the gateway.",
             )
-        response = await self._get(TOKEN_PROBE_PATH, {"x-api-key": token})
-        if response.status_code in (401, 403):
+        status = (await self._get(ROLE_PROBE_PATH, {"x-api-key": token})).status_code
+        if status == 401:
             raise GuardrailError(401, "token_rejected", "Upstream rejected this API token (revoked or expired).", True)
-        if response.status_code >= 400:
-            raise GuardrailError(502, "upstream_error", f"Upstream returned {response.status_code} while verifying the token.")
+        self._refuse_admin(status)
         return Caller(str(entry["identity"]), "", "api_token", str(entry.get("role") or "agent"), token)
 
     async def _verify_oauth(self, token: str) -> Caller:
@@ -222,8 +225,28 @@ class IdentityResolver:
             info = None
         if not isinstance(info, dict) or not info.get("sub"):
             raise GuardrailError(401, "session_rejected", "The signed-in session is no longer valid. Sign in again.", True)
-        subject = str(info["sub"])
-        return Caller(str(info.get("email") or subject), subject, "oauth", "interactive", token)
+        email = str(info.get("email") or "").strip()
+        if "@" not in email:
+            # Policies, approvals and the ledger name people by e-mail; a session that
+            # does not reveal one cannot be held to them (or to the blocklist).
+            raise GuardrailError(
+                401, "email_required", "Sign in granting the 'email' scope: the gateway acts only for named people.", True,
+            )
+        status = (await self._get(ROLE_PROBE_PATH, {"authorization": f"Bearer {token}"})).status_code
+        if status == 401:
+            raise GuardrailError(401, "session_rejected", "The signed-in session is no longer valid. Sign in again.", True)
+        self._refuse_admin(status)
+        return Caller(email, str(info["sub"]), "oauth", "interactive", token)
+
+    @staticmethod
+    def _refuse_admin(status: int) -> None:
+        """Act on the role probe's answer for a credential already known to be valid."""
+        if status == 403:
+            return
+        if 200 <= status < 300:
+            raise GuardrailError(403, "identity_blocked", ADMIN_REFUSED)
+        # Anything else means the role could not be confirmed: refuse rather than guess.
+        raise GuardrailError(502, "upstream_error", f"Upstream returned {status} while checking the caller's role.")
 
     async def _get(self, path: str, headers: dict[str, str]) -> httpx.Response:
         try:
@@ -373,6 +396,7 @@ class Settings:
     agent_registry: str | None
     packs_dir: str | None = None
     decision_ledger: str | None = None
+    max_proposals: int = 60
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -397,4 +421,5 @@ class Settings:
             agent_registry=env("AOA_AGENT_REGISTRY") or None,
             packs_dir=env("AOA_PACKS_DIR") or None,
             decision_ledger=env("AOA_DECISION_LEDGER") or None,
+            max_proposals=int(env("AOA_MAX_PROPOSALS_PER_WINDOW") or 60),
         )

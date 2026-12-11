@@ -19,17 +19,25 @@ widening (or tightening) a bound before anyone edits a live threshold.
 
 Storage is an append-only JSON-lines file of events, folded into memory at
 start. One gateway process; a multi-replica deployment needs a shared store.
+
+Proposals are stored redacted, so an e-mail address that names a target reads
+``[redacted-email]``. Each proposal therefore also carries ``keys``: a keyed
+digest of every declared field, made with a secret kept beside the ledger
+(``decisions.key``), and repeats are recognised by those. The secret never
+leaves the gateway, so the digests cannot be matched against guessed addresses.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from policy import AUTO_EXECUTE, DENY, ESCALATE, Decision, PolicyEngine, epoch
+from policy import AUTO_EXECUTE, DENY, EVIDENCE_FIELD, ESCALATE, Decision, PolicyEngine, epoch, fingerprint
 from policy import stamp as _stamp
 
 logger = logging.getLogger("aoa.gateway")
@@ -62,7 +70,24 @@ def status_of(record: dict[str, Any]) -> str:
 def view(record: dict[str, Any]) -> dict[str, Any]:
     """A record as callers see it: with its status and whether it may be carried out now."""
     status = status_of(record)
-    return {**record, "status": status, "executable": status in (AUTHORISED, APPROVED)}
+    shown = {k: v for k, v in record.items() if k != "keys"}
+    return {**shown, "status": status, "executable": status in (AUTHORISED, APPROVED)}
+
+
+def _secret(path: Path | None) -> bytes:
+    """The key the ledger's fingerprints are made with: read from beside the ledger, or
+    created there once. Without a ledger file, one for this process only."""
+    if path is None:
+        return secrets.token_bytes(32)
+    key_file = path.with_suffix(".key")
+    try:
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return bytes.fromhex(key_file.read_text(encoding="ascii").strip())
+    with os.fdopen(fd, "w", encoding="ascii") as handle:
+        key = secrets.token_bytes(32)
+        handle.write(key.hex())
+    return key
 
 
 class DecisionLedger:
@@ -70,15 +95,22 @@ class DecisionLedger:
         self._path = Path(path) if path else None
         self._lock = threading.Lock()
         self._records: dict[str, dict[str, Any]] = {}
+        if self._path:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                self._secret = _secret(self._path)
+            except (OSError, ValueError) as exc:
+                logger.error("ledger directory or key unavailable (%s); decisions are kept in memory only", exc)
+                self._path = None
         if not self._path:
-            return
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            logger.error("ledger directory unavailable (%s); decisions are kept in memory only", exc)
-            self._path = None
+            self._secret = _secret(None)
             return
         self._records = load(self._path)
+
+    def keys(self, params: dict[str, Any]) -> dict[str, str]:
+        """Fingerprints of a proposal's fields, computed before redaction (see the module notes)."""
+        return {str(f): fingerprint(self._secret, v) for f, v in params.items()
+                if f != EVIDENCE_FIELD and isinstance(v, (str, int, float))}
 
     # -- writes -------------------------------------------------------------
     def _append(self, event: dict[str, Any]) -> None:
@@ -91,11 +123,13 @@ class DecisionLedger:
         except OSError as exc:
             logger.error("ledger write failed: %s", exc)
 
-    def propose(self, decision: Decision, identity: str, role: str, params: dict[str, Any]) -> dict[str, Any]:
+    def propose(self, decision: Decision, identity: str, role: str, params: dict[str, Any],
+                keys: dict[str, str] | None = None) -> dict[str, Any]:
         with self._lock:
             self._append({
                 "event": "proposed", "ts": _stamp(), "decision_id": decision.decision_id,
                 "proposed_by": identity, "role": role, "action": decision.action, "params": params,
+                "keys": keys or {},
                 "decision": decision.decision, "would_have": decision.would_have, "mode": decision.mode,
                 "reasons": decision.reasons, "escalate_to": decision.escalate_to,
                 "policy_version": decision.policy_version, "repeat_of": decision.repeat_of,
@@ -149,6 +183,12 @@ class DecisionLedger:
         with self._lock:
             found = [view(r) for r in self._records.values() if visible(r)]
         return [r for r in found if status in (None, "", "all") or r["status"] == status]
+
+    def earlier(self, identity: str, action: str) -> list[dict[str, Any]]:
+        """What ``identity`` has proposed for ``action`` before, as stored, fingerprints included."""
+        with self._lock:
+            return [dict(r) for r in self._records.values()
+                    if r["action"] == action and str(r["proposed_by"]).lower() == identity.lower()]
 
 
 def apply(records: dict[str, dict[str, Any]], event: dict[str, Any]) -> None:
@@ -239,12 +279,13 @@ def replay(records: Iterable[dict[str, Any]], policy_dir: str, packs_dir: str | 
         was = record.get("would_have") or record["decision"]
         now = engine.evaluate(
             record["proposed_by"], record["role"], record["action"], record.get("params") or {}, epoch(record["ts"]),
-            history,
+            history, record.get("keys") or {},
         ).would_have
         kept = ("resolution", "outcome") if now == ESCALATE and record["decision"] == ESCALATE else ()
         history.append({
             "decision_id": record["decision_id"], "ts": record["ts"], "proposed_by": record["proposed_by"],
-            "action": record["action"], "params": record.get("params") or {}, "decision": now,
+            "action": record["action"], "params": record.get("params") or {}, "keys": record.get("keys") or {},
+            "decision": now,
             **{k: record[k] for k in kept if record.get(k)},
         })
         row = out.setdefault(record["action"], {

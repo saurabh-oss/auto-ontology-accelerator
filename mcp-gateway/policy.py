@@ -38,9 +38,12 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import hmac
+import json
 import os
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,6 +67,12 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SQL_DIALECT = os.environ.get("AOA_SQL_DIALECT", "postgres")
 # Evidence longer than this is not parsed; it goes to a human instead.
 MAX_EVIDENCE_CHARS = 100_000
+# A declared string longer than this is refused, unless its field sets its own ``max_length``.
+MAX_STRING_CHARS = 4_000
+# Line breaks and tabs are text; every other control or format character (zero-width
+# spaces, direction marks) is refused, because it makes two targets look alike to a
+# person while differing to a program.
+_TEXT_WHITESPACE = {"\t", "\n", "\r"}
 # Statements that change something. Evidence is what a number was read with, so none may appear.
 _WRITES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Alter,
            exp.Command, exp.Into, exp.TruncateTable, exp.Copy, exp.Grant)
@@ -114,8 +123,16 @@ def _number(value: Any) -> float | None:
     # bool is an int subclass; a True/False amount is malformed, not 1/0.
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:   # an integer too large for a float, such as 10**400
+        return None
     return number if number == number and abs(number) != float("inf") else None
+
+
+def _invisible(text: str) -> bool:
+    """True when ``text`` holds a control or format character other than a line break or tab."""
+    return any(unicodedata.category(c) in ("Cc", "Cf") and c not in _TEXT_WHITESPACE for c in text)
 
 
 def _split_table(name: str) -> tuple[str, str]:
@@ -295,7 +312,8 @@ def _field_rule(name: str, spec: dict[str, Any]) -> str:
     """The sentence a proposal is denied with when a field has the wrong shape."""
     kind = spec.get("type")
     if kind == "string":
-        return f"{name} must be a non-empty string."
+        limit = spec.get("max_length", MAX_STRING_CHARS)
+        return f"{name} must be a non-empty string of at most {limit} characters, with no invisible characters."
     if kind == "boolean":
         return f"{name} must be true or false."
     low = spec.get("min", spec.get("min_exclusive"))
@@ -318,7 +336,8 @@ def _field_rule(name: str, spec: dict[str, Any]) -> str:
 def _field_ok(spec: dict[str, Any], value: Any) -> bool:
     kind = spec.get("type")
     if kind == "string":
-        return isinstance(value, str) and bool(value.strip())
+        return (isinstance(value, str) and bool(value.strip())
+                and len(value) <= spec.get("max_length", MAX_STRING_CHARS) and not _invisible(value))
     if kind == "boolean":
         return isinstance(value, bool)
     number = _number(value)
@@ -352,6 +371,12 @@ def validate_action(name: str, spec: Any) -> list[str]:
             for key in ("min", "max", "min_exclusive"):
                 if key in fspec and _number(fspec[key]) is None:
                     out.append(f"{name}: field '{fname}' has a non-numeric '{key}'.")
+        elif fspec["type"] == "string" and "max_length" in fspec:
+            limit = fspec["max_length"]
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+                out.append(f"{name}: field '{fname}' needs a positive whole 'max_length'.")
+    if EVIDENCE_FIELD in fields:
+        out.append(f"{name}: '{EVIDENCE_FIELD}' is not a field; it is the evidence every proposal may carry.")
 
     def numeric_field(fname: Any, where: str, required: bool = True) -> None:
         declared = fields.get(fname) if isinstance(fname, str) else None
@@ -438,7 +463,30 @@ OPEN, CLOSED = "open", "closed"
 
 
 def _key(value: Any) -> Any:
-    return value.strip().casefold() if isinstance(value, str) else value
+    """A value as a target is compared: one spelling for what a person would read as the same."""
+    if not isinstance(value, str):
+        return value
+    text = unicodedata.normalize("NFKC", value)
+    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf")).strip().casefold()
+
+
+def fingerprint(secret: bytes, value: Any) -> str:
+    """A keyed digest of a target value, compared in place of a value the ledger stores redacted."""
+    return hmac.new(secret, json.dumps(_key(value), default=str).encode(), hashlib.sha256).hexdigest()
+
+
+def _same_target(fields: list[str], params: dict[str, Any], keys: dict[str, str],
+                 record: dict[str, Any]) -> bool:
+    """Whether ``record`` names the same target. A field both sides fingerprinted is compared
+    by fingerprint, because the value in the ledger may be redacted; any other by its value."""
+    theirs = record.get("keys") or {}
+    for f in fields:
+        if f in keys and f in theirs:
+            if not hmac.compare_digest(str(keys[f]), str(theirs[f])):
+                return False
+        elif _key(params.get(f)) != _key((record.get("params") or {}).get(f)):
+            return False
+    return True
 
 
 def _standing(record: dict[str, Any], at: float) -> tuple[str, float, str] | None:
@@ -468,20 +516,21 @@ def _standing(record: dict[str, Any], at: float) -> tuple[str, float, str] | Non
 
 def find_repeat(
     rule: dict[str, Any], identity: str, action: str, params: dict[str, Any],
-    earlier: Iterable[dict[str, Any]], at: float,
+    earlier: Iterable[dict[str, Any]], at: float, keys: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], str, str] | None:
     """The earlier decision this proposal repeats: (record, open or closed, in words), or None.
 
     An earlier decision counts for as long as it is open, and for
-    ``within_hours`` after it was carried out or rejected.
+    ``within_hours`` after it was carried out or rejected. ``keys`` are this
+    proposal's field fingerprints (see :func:`fingerprint`).
     """
-    target = [_key(params.get(f)) for f in rule["same"]]
+    same = [str(f) for f in rule["same"]]
     window = float(rule["within_hours"]) * 3600
     found: tuple[dict[str, Any], str, str, float] | None = None
     for record in earlier:
         if record.get("action") != action or str(record.get("proposed_by", "")).lower() != identity.lower():
             continue
-        if epoch(record["ts"]) > at or [_key((record.get("params") or {}).get(f)) for f in rule["same"]] != target:
+        if epoch(record["ts"]) > at or not _same_target(same, params, keys or {}, record):
             continue
         standing = _standing(record, at)
         if standing is None:
@@ -562,13 +611,14 @@ class PolicyEngine:
     # -- evaluation ---------------------------------------------------------
     def evaluate(
         self, identity: str, role: str, action: str, params: dict[str, Any], now: float | None = None,
-        earlier: Iterable[dict[str, Any]] = (),
+        earlier: Iterable[dict[str, Any]] = (), keys: dict[str, str] | None = None,
     ) -> Decision:
         """Decide one proposal.
 
         ``now`` (epoch seconds) lets a replay use the original time. ``earlier``
         is what this identity has proposed before, as ledger records; without it
-        a repeat cannot be recognised.
+        a repeat cannot be recognised. ``keys`` are fingerprints of this
+        proposal's fields, compared with those the earlier records carry.
         """
         with self._lock:
             self._load_if_changed()
@@ -588,6 +638,10 @@ class PolicyEngine:
                 return deny(f"Role '{role}' may not propose '{action}'.")
 
             fields: dict[str, dict[str, Any]] = spec["fields"]
+            unknown = sorted(str(f) for f in params if f not in fields and f != EVIDENCE_FIELD)
+            if unknown:
+                shown = ", ".join(u[:40] for u in unknown[:5]) + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else "")
+                return deny(f"Undeclared field(s): {shown}. A proposal carries only the fields its action declares.")
             missing = [f for f, s in fields.items() if not s.get("optional") and params.get(f) in (None, "")]
             if missing:
                 return deny(f"Missing required field(s): {', '.join(missing)}.")
@@ -597,7 +651,7 @@ class PolicyEngine:
             for rule in spec.get("deny_if") or []:
                 if rule.get("differ"):
                     a, b = rule["differ"]
-                    if params.get(a) == params.get(b):
+                    if _key(params.get(a)) == _key(params.get(b)):
                         return deny(_say(rule, f"{a} and {b} must differ."))
                 else:
                     a, b = rule["not_above"]
@@ -605,7 +659,8 @@ class PolicyEngine:
                         return deny(_say(rule, f"{a} must not exceed {b}."))
 
             rule = spec.get("duplicate")
-            repeat = find_repeat(rule, identity, action, params, earlier, time.time() if now is None else now) if rule else None
+            at = time.time() if now is None else now
+            repeat = find_repeat(rule, identity, action, params, earlier, at, keys) if rule else None
             if repeat:
                 record, state, words = repeat
                 subject = ", ".join(f"{f} {params[f]}" for f in rule["same"])

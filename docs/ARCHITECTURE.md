@@ -71,15 +71,18 @@ The identity that matters is the one upstream Auto Ontology has verified, never 
 
 | Caller | Credential | How the gateway establishes identity |
 | --- | --- | --- |
-| Person in an MCP client | OAuth token from signing in to Auto Ontology | Asks Auto Ontology's UserInfo endpoint on each new token (cached 60 s) |
+| Person in an MCP client | OAuth token from signing in to Auto Ontology | Asks Auto Ontology's UserInfo endpoint on each new token (cached 60 s); the sign-in must grant the `email` scope |
 | Headless agent, or an approver using the command-line tool | Auto Ontology API token | Token fingerprint must be in the gateway's agent registry, which binds it to a named identity and policy role; token liveness is checked upstream |
+
+For both, the gateway then asks upstream whether the credential belongs to an administrator: it reads `GET /api/configurations/pii-detection`, which upstream allows administrators only, with the caller's own credential. `200` means an administrator, `403` any other account, `401` a credential that is not valid; anything else is refused, because the role could not be confirmed.
 
 On top of the credential, every request must carry `x-auto-ontology-user-id`, and its value must equal the verified identity. The header is treated as a declaration to be checked, not as proof:
 
 - no credential → `401` with an OAuth challenge
 - header missing → `401 identity_header_missing`
 - header names someone else → `403 identity_mismatch` (audited as an impersonation attempt)
-- the bootstrap admin, or any identity in `AOA_BLOCKED_IDENTITIES` → `403 identity_blocked`
+- any account upstream reports as an administrator, the bootstrap admin, or any identity in `AOA_BLOCKED_IDENTITIES` → `403 identity_blocked`
+- a sign-in that does not reveal an e-mail address → `401 email_required`
 
 The gateway strips the client's `x-auto-ontology-user-id` and any `x-agent-*` header before forwarding, so nothing a client sends can reach the layer that trusts that header. A request must carry exactly one credential (one `x-api-key` or one `Authorization: Bearer`); upstream receives only that verified credential, never a second token or a session cookie it might prefer.
 
@@ -133,7 +136,7 @@ Three files describe a workflow, and three verifiers keep them honest. None of t
 | `policies/*.yaml` | Each action: fields, limits, mode, approver roles, an example and scenarios | `tools/policies.py` | A scenario gets a different decision, or a limit is never exercised |
 | `workflows/*.yaml` | One workflow: its agent and approver identities, the KPIs it reads, the actions it proposes, and its rehearsal | `tools/workflows.py` | The parts disagree, or the workflow would now propose or be decided differently on the practice warehouse |
 
-The policy engine has no per-action code. An action is declared in YAML and evaluated in a fixed order: unknown action, malformed policy, role, missing fields, field shape, `deny_if`, repeat of an earlier decision, limits, evidence, daily caps, then shadow mode. The gateway passes the engine what the same identity proposed before, read from the ledger, so a repeat is recognised after a restart too. A malformed policy is answered with `DENY`, never ignored.
+The policy engine has no per-action code. An action is declared in YAML and evaluated in a fixed order: unknown action, malformed policy, role, undeclared fields, missing fields, field shape, `deny_if`, repeat of an earlier decision, limits, evidence, daily caps, then shadow mode. A string field may not carry control or invisible characters (a zero-width space makes two targets look alike to a person), and target fields are compared after Unicode normalisation and case folding, so `cmp-1005` is `CMP-1005`. A proposal the engine cannot decide is refused with `500 policy_error` and audited; nothing is authorised. The gateway passes the engine what the same identity proposed before, read from the ledger, so a repeat is recognised after a restart too. A malformed policy is answered with `DENY`, never ignored.
 
 `mode: shadow` computes the normal decision, returns `ESCALATE` instead of `AUTO_EXECUTE`, and records what it would have returned. `tools/autonomy.py` reads the ledger to report, per action, what ran unattended and how approvers ruled, and can re-decide the recorded proposals under a candidate policy directory without touching the live one. [WORKFLOWS.md](WORKFLOWS.md) is the guide to using all of this.
 
@@ -142,11 +145,11 @@ The policy engine has no per-action code. An action is declared in YAML and eval
 | Guardrail | Where | Behaviour |
 | --- | --- | --- |
 | Identity | `mcp-gateway/guardrails.py` | See the trust model above |
-| Budget | `BudgetLedger` | Sliding window per identity: all tool calls, and a lower cap on questions (each runs a multi-step model agent). Protocol traffic (`initialize`, `tools/list`) is free. Over-budget MCP calls are answered in-protocol so the model sees the reason |
+| Budget | `BudgetLedger` | Sliding window per identity: all tool calls, a lower cap on questions (each runs a multi-step model agent), and a separate cap on proposals (`AOA_MAX_PROPOSALS_PER_WINDOW`), each of which is written to the ledger. Bodies sent to the gateway's own routes are limited to 256 KB. Protocol traffic (`initialize`, `tools/list`) is free. Over-budget MCP calls are answered in-protocol so the model sees the reason |
 | Surface | `app.py` | Optional MCP tool allow-list; REST limited to read routes |
 | Redaction | `LineRedactor` | E-mail addresses masked in every proxied response, safe across chunk boundaries. A backstop, not the primary control |
 | Policy | `mcp-gateway/policy.py` | `AUTO_EXECUTE` / `ESCALATE` / `DENY` for actions declared in YAML: field shape, invalid combinations, per-action and percentage limits, daily totals and counts, repeats of an earlier decision, evidence and certified-rule checks, shadow mode |
-| Ledger | `mcp-gateway/ledger.py` | Append-only record of every proposal, ruling and outcome, and the policy engine's memory of what was already decided. Enforces who may approve and who may report an outcome. E-mail addresses inside a proposal's fields and evidence SQL are masked before it is recorded |
+| Ledger | `mcp-gateway/ledger.py` | Append-only record of every proposal, ruling and outcome, and the policy engine's memory of what was already decided. Enforces who may approve and who may report an outcome. E-mail addresses inside a proposal's fields, evidence SQL and reasons are masked before it is recorded, and only declared fields are kept. Repeats are matched on keyed fingerprints of the fields (the key, `decisions.key`, stays beside the ledger), so a target that is an e-mail address is still recognised |
 | Audit | `var/audit/audit.jsonl` | One JSON line per decision with identity, route, tools, outcome, reasons and policy hash. Never tokens or request bodies |
 
 ### Model gate
@@ -179,7 +182,7 @@ The warehouse is generated to make the wrong queries tempting: spend and convers
 - The registry's role vocabulary (`marketing_agent`, `people_ops_approver`, `interactive` and so on) is the gateway's own; upstream has only `admin` and `viewer`. Approvers are registered accounts with an API token, not people signed in through an identity provider.
 - The decision ledger is a file read by one gateway process.
 - Action execution is simulated. Approvals are made from the command line; there is no approval UI.
-- A repeated proposal is recognised per agent identity, by comparing the declared target fields as text.
+- A repeated proposal is recognised per agent identity, by comparing the declared target fields after normalisation. Two different spellings of one thing that normalisation does not join (`CMP-1005` and `CMP1005`) are still two targets.
 - The evidence check reads the SQL, not its result, and the evidence SQL is supplied by the agent. It catches a dropped or diluted certified filter and evidence that does not read the decision's tables, not a reworded time window or SQL that was not the source of the numbers.
 
 ## Part 2: Taking the pattern to an enterprise stack

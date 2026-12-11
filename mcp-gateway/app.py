@@ -20,6 +20,7 @@ Upstream is never modified; this process only proxies to it.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -46,10 +47,13 @@ from guardrails import (
     redact,
 )
 from ledger import DecisionLedger, LedgerError
-from policy import ESCALATE, PolicyEngine
+from policy import ESCALATE, EVIDENCE_FIELD, PolicyEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("aoa.gateway")
+
+# Largest body accepted by the gateway's own routes (proposals, rulings, outcomes).
+MAX_BODY_BYTES = 256 * 1024
 
 # MCP tool / REST route that runs upstream's full multi-call LLM agent.
 QUESTION_TOOLS = {"ask_question"}
@@ -99,6 +103,8 @@ def create_app(
             cfg.blocked_identities, cfg.enforce_identity_header,
         )
         app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions)
+        # Proposals are metered apart from tool calls: each one is written to the ledger.
+        app.state.proposals = BudgetLedger(cfg.budget_window_s, cfg.max_proposals, cfg.max_proposals)
         app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir)
         app.state.audit = AuditLog(cfg.audit_log)
         app.state.ledger = DecisionLedger(cfg.decision_ledger)
@@ -209,6 +215,7 @@ def create_app(
                 "window_seconds": cfg.budget_window_s,
                 "max_tool_calls": cfg.max_tool_calls,
                 "max_questions": cfg.max_questions,
+                "max_proposals": cfg.max_proposals,
             },
             "policy_version": app.state.policy.version,
         }
@@ -316,6 +323,18 @@ def create_app(
         return await proxy(request, caller, cfg.upstream_api_url + route, await request.body(), route, {})
 
     # -- gateway-native: usage and policy ---------------------------------------
+    async def bounded_body(request: Request) -> bytes:
+        """The body of a request to a gateway-native route, refused past MAX_BODY_BYTES."""
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+            raise GuardrailError(413, "too_large", f"Request bodies here are limited to {MAX_BODY_BYTES} bytes.")
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BODY_BYTES:
+                raise GuardrailError(413, "too_large", f"Request bodies here are limited to {MAX_BODY_BYTES} bytes.")
+        return body
+
     @app.get("/usage")
     async def usage(request: Request) -> Response:
         try:
@@ -339,7 +358,18 @@ def create_app(
         except GuardrailError as err:
             return refuse(request, err, "/policy/evaluate")
         try:
-            payload = json.loads(await request.body() or b"{}")
+            body = await bounded_body(request)
+            try:
+                app.state.proposals.charge(caller.identity, 1, 0)
+            except GuardrailError:
+                raise GuardrailError(
+                    429, "proposal_budget_exceeded",
+                    f"Proposal budget exhausted: {cfg.max_proposals} per {cfg.budget_window_s}s for this identity.",
+                ) from None
+        except GuardrailError as err:
+            return refuse(request, err, "/policy/evaluate", caller)
+        try:
+            payload = json.loads(body or b"{}")
         except ValueError:
             payload = None
         if not isinstance(payload, dict) or not isinstance(payload.get("action"), str):
@@ -348,25 +378,41 @@ def create_app(
                 "/policy/evaluate", caller,
             )
         params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
-        # What this identity has proposed before, so a repeat is recognised. The
-        # ledger is the memory: it survives a restart and an agent cannot edit it.
-        earlier = app.state.ledger.records(
-            lambda r: r["action"] == payload["action"] and r["proposed_by"].lower() == caller.identity.lower()
-        )
-        decision = app.state.policy.evaluate(caller.identity, caller.role, payload["action"], params, earlier=earlier)
-        # Recorded so an approver can see what was proposed; evidence SQL may
-        # quote literals, so it goes through the same redaction as responses.
-        recorded = json.loads(redact(json.dumps(params, default=str).encode()).decode())
-        if decision.repeat_of and decision.decision == ESCALATE:
-            # The first request is still open: answer with it instead of queueing a second one.
-            decision.decision_id = decision.repeat_of
-            app.state.ledger.repeated(decision.repeat_of)
-        else:
-            app.state.ledger.propose(decision, caller.identity, caller.role, recorded)
+        action = payload["action"][:200]
+        try:
+            # What this identity has proposed before, so a repeat is recognised. The
+            # ledger is the memory: it survives a restart and an agent cannot edit it.
+            earlier = app.state.ledger.earlier(caller.identity, action)
+            # Only declared fields are kept: the engine refuses a proposal carrying
+            # others, and nothing undeclared reaches the ledger or the audit log.
+            declared = set((app.state.policy.action(action) or {}).get("fields") or {}) | {EVIDENCE_FIELD}
+            kept = {k: v for k, v in params.items() if k in declared}
+            keys = app.state.ledger.keys(kept)
+            decision = app.state.policy.evaluate(
+                caller.identity, caller.role, action, params, earlier=earlier, keys=keys,
+            )
+            # Recorded so an approver can see what was proposed; evidence SQL may
+            # quote literals, so it goes through the same redaction as responses.
+            # So do the reasons kept on record, which may quote a target. The caller
+            # is answered with its own values.
+            recorded = json.loads(redact(json.dumps(kept, default=str).encode()).decode())
+            on_record = dataclasses.replace(decision, reasons=[redact(r.encode()).decode() for r in decision.reasons])
+            if decision.repeat_of and decision.decision == ESCALATE:
+                # The first request is still open: answer with it instead of queueing a second one.
+                decision.decision_id = decision.repeat_of
+                app.state.ledger.repeated(decision.repeat_of)
+            else:
+                app.state.ledger.propose(on_record, caller.identity, caller.role, recorded, keys)
+        except Exception:   # noqa: BLE001 - a proposal the engine cannot decide is refused, and audited
+            logger.exception("policy evaluation failed (request %s)", request.state.request_id)
+            return refuse(
+                request, GuardrailError(500, "policy_error", "The proposal could not be decided; nothing was authorised."),
+                "/policy/evaluate", caller,
+            )
         app.state.audit.write(
             request_id=request.state.request_id, route="/policy/evaluate", method="POST", identity=caller.identity,
             role=caller.role, decision=decision.decision, action=decision.action, decision_id=decision.decision_id,
-            reasons=decision.reasons, policy_version=decision.policy_version, mode=decision.mode,
+            reasons=on_record.reasons, policy_version=decision.policy_version, mode=decision.mode,
             would_have=decision.would_have, repeat_of=decision.repeat_of, params=recorded,
         )
         return JSONResponse(decision.as_dict(), headers={"x-aoa-request-id": request.state.request_id})
@@ -382,7 +428,7 @@ def create_app(
 
     async def json_body(request: Request) -> dict[str, Any]:
         try:
-            payload = json.loads(await request.body() or b"{}")
+            payload = json.loads(await bounded_body(request) or b"{}")
         except ValueError:
             payload = None
         return payload if isinstance(payload, dict) else {}

@@ -79,6 +79,10 @@ actions:
         repeat: 2
         expect: DENY
         reason: Already decided
+      - name: a field the action does not declare is refused
+        change: {assignee: someone.else}
+        expect: DENY
+        reason: Undeclared field
       - name: a backlog still waiting for a human is not queued a second time
         change: {overdue_tasks: 11, new_hires_affected: 11}
         repeat: 2
