@@ -12,7 +12,7 @@
   Safe to re-run: an existing .env is left alone unless -Force is given.
 
 .PARAMETER Force
-  Regenerate .env even if it exists. Your NVIDIA key is carried over; passwords
+  Regenerate .env even if it exists. Your model key is carried over; passwords
   are regenerated, so follow with:  .\scripts\stack.ps1 destroy
 #>
 [CmdletBinding()]
@@ -137,13 +137,13 @@ if ((Test-Path ".env") -and -not $Force) {
 
 New-Item -ItemType Directory -Force -Path "var/audit" | Out-Null
 
-$hasKey = -not (Select-String -Path ".env" -Pattern '^DEFAULT_MODELS_API_KEY=nvapi-REPLACE_WITH' -Quiet)
+$hasKey = -not (Select-String -Path ".env" -Pattern '^DEFAULT_MODELS_API_KEY=(.*REPLACE_WITH.*)?$' -Quiet)
 Write-Host ""
 Write-Host "Setup complete. Next:" -ForegroundColor Green
 if (-not $hasKey) {
-    Write-Host "  1. Put your NVIDIA key in .env  (DEFAULT_MODELS_API_KEY=nvapi-...)  - https://build.nvidia.com"
+    Write-Host "  1. Put your model key in .env  (DEFAULT_MODELS_API_KEY=nvapi-... from https://build.nvidia.com, or another provider's: see .env.example)"
 } else {
-    Write-Host "  1. NVIDIA key already present in .env"
+    Write-Host "  1. Model key already present in .env"
 }
-Write-Host "  2. .\scripts\stack.ps1 up          # build + start everything, seeds the synthetic warehouse"
+Write-Host "  2. .\scripts\stack.ps1 up          # build + start everything, seeds the synthetic warehouse (AOA_DEMO_DATA)"
 Write-Host "  3. .\scripts\bootstrap.ps1         # compile the ontology, create the agent account, apply KPI packs"

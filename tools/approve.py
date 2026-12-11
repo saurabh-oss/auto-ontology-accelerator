@@ -19,6 +19,7 @@ Run through the tools container:  .\\scripts\\approve.ps1 list
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 sys.path.insert(0, str(ROOT / "agents"))
 
 from runtime import GATEWAY, Gateway, load_credentials  # noqa: E402
@@ -33,7 +35,7 @@ from runtime import GATEWAY, Gateway, load_credentials  # noqa: E402
 
 def approvers() -> list[str]:
     found: list[str] = []
-    for path in sorted((ROOT / "workflows").glob("*.yaml")):
+    for path in sorted((CONTENT / "workflows").glob("*.yaml")):
         for approver in (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("approvers") or []:
             if approver["identity"] not in found:
                 found.append(approver["identity"])

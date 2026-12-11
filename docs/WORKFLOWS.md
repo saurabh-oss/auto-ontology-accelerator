@@ -238,6 +238,8 @@ Two things are visible before anyone touches production. The 11-task backlog wou
 
 The onboarding workflow was added after the marketing one, as a test of this list. It needed one KPI, one policy file, one contract and one agent module. No gateway code names either workflow or its actions.
 
+The folders below are this repository's, which hold the worked example. For your own workflows, keep the same folders in a content directory of your own (`.\scripts\init_content.ps1 <dir>`, then `AOA_CONTENT_DIR` in `.env`); every script then reads them from there. See [PRODUCTION.md](PRODUCTION.md).
+
 1. **Name the decision and its owner.** One sentence: "Which systems are holding up new hires, and which backlogs need their owner's attention?" If nobody owns the decision, stop here.
 2. **Certify the numbers.** Add each KPI the decision needs to a pack in `semantic-packs/` as complete SQL, with its golden value and at least one tempting wrong query. If a convention is a filter that must always apply, add it under `guards:`. Run `scripts\verify_packs.ps1`.
 3. **Declare the action.** Add it to a file in `policies/` with the owner: fields, limits, what makes two proposals the same (`duplicate`), approver roles, an example and scenarios. Start with `mode: shadow`. Run `scripts\verify_policies.ps1`.

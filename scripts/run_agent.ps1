@@ -20,16 +20,18 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "_settings.ps1")
+$content = Get-ContentDir $root
 
-$contract = Join-Path $root "workflows\$Workflow.yaml"
+$contract = Join-Path $content "workflows/$Workflow.yaml"
 if (-not (Test-Path $contract)) {
-    $known = (Get-ChildItem (Join-Path $root "workflows") -Filter *.yaml | ForEach-Object { $_.BaseName }) -join ", "
-    throw "No workflow contract '$Workflow'. Known: $known"
+    $known = (Get-ChildItem (Join-Path $content "workflows") -Filter *.yaml | ForEach-Object { $_.BaseName }) -join ", "
+    throw "No workflow contract '$Workflow' in $content/workflows. Known: $known"
 }
 # The agent's identity, from the contract's "agent:" block.
 $text = [IO.File]::ReadAllText($contract)
 $found = [regex]::Match($text, '(?m)^agent:[ \t]*\r?\n(?:[ \t]+.*\r?\n)*?[ \t]+identity:[ \t]*([^\s#]+)')
-if (-not $found.Success) { throw "workflows\$Workflow.yaml names no agent identity." }
+if (-not $found.Success) { throw "$contract names no agent identity." }
 $identity = $found.Groups[1].Value
 $credentials = Join-Path $root ("var\credentials\" + $identity.Split("@")[0] + ".json")
 if (-not (Test-Path $credentials)) {

@@ -118,7 +118,7 @@ Follow the [Quickstart](../README.md#quickstart-windows-1011) on a laptop with t
 Pick one domain with a clear owner and five to ten metrics people argue about. Marketing attribution and finance are typical.
 
 1. **Create a service principal for Auto Ontology.** Grant it `USE CATALOG`, `USE SCHEMA` and `SELECT` on the gold schemas for that domain only, and permission to use one SQL warehouse. Nothing else. Auto Ontology never needs write access.
-2. **Add the connection.** Upstream's Databricks connector takes a URL of the form `databricks://token:<access-token>@<workspace-host>/<catalog>?http_path=<sql-warehouse-path>`. One connection covers one catalog. Limit it further with the schema allowlist and the table allow and deny patterns on the connection. **In upstream.**
+2. **Add the connection.** Upstream's Databricks connector takes a URL of the form `databricks://token:<access-token>@<workspace-host>/<catalog>?http_path=<sql-warehouse-path>`. One connection covers one catalog. Limit it further with the schema allowlist and the table allow and deny patterns on the connection. **In upstream.** To keep it in version control, list it in your content directory's `sources.yaml` (fields `host`, `http_path`, `database`, `password` as `${NAME}`), and `bootstrap.ps1` tests and registers it. Registration from `sources.yaml` is **verified here** with PostgreSQL only; see [PRODUCTION.md](PRODUCTION.md).
 3. **Improve what the catalog says before you compile.** The connector reads table and column comments and uses them as descriptions, and reads declared primary and foreign keys. Every comment and constraint you add in Unity Catalog is one less thing a model has to guess. It does not read Databricks query history, so that source of hints is unavailable here. **In upstream.**
 4. **Choose where model calls go.** During compilation, column names and sampled values from your tables are included in prompts. Send them only to an endpoint you are allowed to send that data to: a self-hosted NIM, or a hosted endpoint covered by your agreements. Set it with `AOA_MODEL_UPSTREAM` in `.env`. Upstream also has settings that reduce what is scanned (distinct-value scanning, and `PREVENT_SEMANTIC_FK_DB_QUERIES`).
 5. **Compile, then review.** Switch on semantic compilation. Have the domain owner read every generated term and description and certify the ones that are right. Expect corrections: in this project's run, the PII classifier tagged budget caps and task statuses as personal data.
@@ -161,7 +161,8 @@ Until now everything is read-only. This phase lets an agent propose a change in 
 | Need | State |
 | --- | --- |
 | Kubernetes deployment of Auto Ontology | **In upstream:** a Helm chart and published images |
-| Kubernetes deployment of the gateway and model gate | **To build:** both have Dockerfiles; this repository deploys with Docker Compose only |
+| Kubernetes deployment of the gateway and model gate | **To build** (R14): both have Dockerfiles; this repository deploys with Docker Compose only |
+| Your definitions kept apart from this code | **Verified here:** packs, policies, workflows, agents and `sources.yaml` are read from `AOA_CONTENT_DIR`, and the synthetic warehouse is optional (`AOA_DEMO_DATA=false`). See [PRODUCTION.md](PRODUCTION.md) |
 | Secrets | **In upstream:** HashiCorp Vault for connection credentials. Without it, credentials are stored unencrypted in Auto Ontology's Postgres |
 | Tracing and metrics | **To build** (R10). The gateway writes structured audit lines only |
 | Cost budgets | **To build** (R5). Budgets count calls, not tokens or warehouse spend |
@@ -195,8 +196,8 @@ Ordered by when the plan above needs it.
 
 | # | Work item | Needed in | Open item |
 | --- | --- | --- | --- |
-| 1 | Pack verifier that can connect to Databricks, Snowflake or BigQuery | Phase 1 | — |
-| 2 | Bootstrap that does not assume the synthetic PostgreSQL warehouse (the connection step is hard-wired) | Phase 1 | — |
+| 1 | Pack verifier that can connect to Databricks, Snowflake or BigQuery | Phase 1 | R13 |
+| 2 | Live drift check for goldens on data that changes daily, and `verify` lookups beyond PostgreSQL. (Bootstrap no longer assumes the synthetic warehouse: it registers what `sources.yaml` lists, **verified here** with PostgreSQL) | Phase 1 | R13 |
 | 3 | Test of pattern A: a pack entry that calls a metric view or semantic view | Phase 1 | R4 |
 | 4 | Pack generation from an Ossie file | Phase 1, pattern C | R4 |
 | 5 | Guards for time windows and grain, not only required filters | Phase 1 | R1 |

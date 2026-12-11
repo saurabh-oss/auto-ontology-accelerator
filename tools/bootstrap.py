@@ -3,8 +3,9 @@
 Idempotent; safe to re-run at any time.
 
   1. waits for Auto Ontology and signs in as the bootstrap admin
-  2. switches on PII detection and registers the synthetic warehouse as a
-     connection, using its SELECT-only role (this triggers catalog ingest)
+  2. switches on PII detection and registers every warehouse in sources.yaml
+     (the content directory's; read-only accounts) as a managed connection,
+     testing each first (this triggers catalog ingest)
   3. creates a non-admin (viewer) account for every agent and approver named in
      workflows/*.yaml, mints each an API token and registers the tokens'
      fingerprints with the gateway under the role the contract gives them
@@ -12,7 +13,7 @@ Idempotent; safe to re-run at any time.
   5. once the ontology has compiled, registers every certified KPI from
      semantic-packs/ as a SQL attribute so agents retrieve that SQL
 
-Steps 4 and 5 need a real NVIDIA key in .env; without one the script still does
+Steps 4 and 5 need a real model key in .env; without one the script still does
 1 to 3 and says what is left.
 
 Run through the tools container:  .\\scripts\\bootstrap.ps1
@@ -23,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -40,6 +42,9 @@ SECRETS_DIR = ROOT / "var" / "secrets"
 # container is given (scripts/run_agent.ps1). Approvers get none.
 CREDENTIALS_DIR = ROOT / "var" / "credentials"
 REGISTRY = ROOT / "var" / "registry" / "agent-registry.json"
+# Packs, policies, workflows, agents and sources.yaml: the repository's worked example
+# unless AOA_CONTENT points at your own (see docs/PRODUCTION.md).
+CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 
 
 def say(msg: str) -> None:
@@ -77,7 +82,7 @@ def sign_in(c: httpx.Client, email: str, password: str) -> bool:
 def contract_identities() -> list[dict[str, str]]:
     """Every agent and approver the workflow contracts name, with its gateway role."""
     found: dict[str, dict[str, str]] = {}
-    for path in sorted((ROOT / "workflows").glob("*.yaml")):
+    for path in sorted((CONTENT / "workflows").glob("*.yaml")):
         spec = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         people = [{**spec["agent"], "name": f"{spec['title']} agent", "kind": "agent"}]
         people += [{**a, "name": f"{spec['title']} approver", "kind": "approver"} for a in spec.get("approvers") or []]
@@ -192,21 +197,57 @@ def register_with_gateway(admin: httpx.Client) -> None:
         say(f"registered {entry['identity']} with the gateway as role '{entry['role']}'")
 
 
-def ensure_connection(admin: httpx.Client) -> None:
-    """Register the warehouse as a managed connection, as its read-only role."""
-    database = os.environ.get("AOA_DW_DATABASE", "enterprise_dw")
-    existing = check(admin.get("/api/connections"), "listing connections")
-    if any(c.get("database_name") == database for c in existing.get("data", [])):
-        say(f"connection to '{database}' already registered")
+_ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)\}")
+
+
+def expand(value: Any, where: str) -> Any:
+    """Replace ${NAME} with the environment variable NAME, so secrets stay in .env."""
+    if isinstance(value, dict):
+        return {k: expand(v, where) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand(v, where) for v in value]
+    if not isinstance(value, str):
+        return value
+
+    def lookup(match: re.Match[str]) -> str:
+        if match.group(1) not in os.environ:
+            raise SystemExit(f"bootstrap: {where} refers to ${{{match.group(1)}}}, which is not set in .env")
+        return os.environ[match.group(1)]
+    return _ENV_REF.sub(lookup, value)
+
+
+def ensure_sources(admin: httpx.Client) -> None:
+    """Register every warehouse sources.yaml names, as a managed upstream connection.
+
+    Each entry's `connection` is passed to Auto Ontology as written (any type it
+    supports: postgresql, snowflake, databricks, bigquery, ...), with ${NAME}
+    references read from the environment. Use a read-only account.
+    """
+    path = CONTENT / "sources.yaml"
+    if not path.is_file():
+        say(f"no sources.yaml in {CONTENT}: no warehouse registered (add one, or connect it in the web UI)")
         return
-    connection = {
-        "type": "postgresql", "host": "postgres", "port": "5432", "database": database,
-        "user": os.environ.get("AOA_DW_READER_USER", "aoa_reader"),
-        "password": os.environ["AOA_DW_READER_PASSWORD"],
-    }
-    tested = check(admin.post("/api/connections/test", json={"connection": connection}), "testing the warehouse connection")
-    check(admin.post("/api/connections", json={"connection": connection}), "registering the warehouse connection")
-    say(f"registered connection to '{database}' as its read-only role")
+    try:
+        sources = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("sources") or []
+    except yaml.YAMLError as exc:
+        raise SystemExit(f"bootstrap: {path.name} is not valid YAML ({str(exc).splitlines()[0]}). "
+                         "Inside { } write a secret as \"${NAME}\", in quotes.") from None
+    existing = check(admin.get("/api/connections"), "listing connections").get("data", [])
+
+    def same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+        keys = ("type", "host", "port", "database", "account", "warehouse", "http_path")
+        return all(str(a.get(k) or "") == str(b.get(k) or "") for k in keys)
+
+    # Every ${NAME} is resolved before anything is sent, so a missing secret stops early.
+    named = [(str(s.get("name") or "unnamed source"), s.get("connection") or {}) for s in sources]
+    resolved = [(name, expand(conn, f"sources.yaml ({name})")) for name, conn in named]
+    for name, connection in resolved:
+        if any(same(connection, c.get("connection") or {}) for c in existing):
+            say(f"source '{name}' already registered")
+            continue
+        check(admin.post("/api/connections/test", json={"connection": connection}), f"testing source '{name}'")
+        check(admin.post("/api/connections", json={"connection": connection}), f"registering source '{name}'")
+        say(f"registered source '{name}' ({connection.get('type')})")
 
 
 PROMPT_MARKER = "[auto-ontology-accelerator: certified KPI conventions]"
@@ -223,7 +264,7 @@ def publish_conventions(admin: httpx.Client) -> None:
     lines = [PROMPT_MARKER,
              "These rules are certified. Apply them to every query over the tables named, "
              "and prefer the certified SQL attributes for these metrics over writing new SQL."]
-    for path in sorted((ROOT / "semantic-packs").glob("*.yaml")):
+    for path in sorted((CONTENT / "semantic-packs").glob("*.yaml")):
         pack = yaml.safe_load(path.read_text(encoding="utf-8"))
         rules = [f"- {k}: {v}" for k, v in (pack.get("conventions") or {}).items()]
         rules += [f"- When reading {g['table']}, always filter {' AND '.join(g['require'])} ({g.get('rule', '')})."
@@ -274,7 +315,7 @@ def terms_by_table(admin: httpx.Client) -> dict[str, dict[str, Any]]:
 def apply_packs(admin: httpx.Client) -> None:
     created = skipped = failed = 0
     by_table = terms_by_table(admin)
-    for path in sorted((ROOT / "semantic-packs").glob("*.yaml")):
+    for path in sorted((CONTENT / "semantic-packs").glob("*.yaml")):
         pack = yaml.safe_load(path.read_text(encoding="utf-8"))
         tables = {e["name"]: e["table"] for e in pack.get("entities", [])}
         for metric in pack.get("metrics", []):
@@ -311,8 +352,9 @@ def apply_packs(admin: httpx.Client) -> None:
 
 
 def main() -> int:
-    key = os.environ.get("DEFAULT_MODELS_API_KEY", "")
-    has_key = key.startswith("nvapi-") and "REPLACE_WITH" not in key
+    # Any provider's key: the model gate forwards to AOA_MODEL_UPSTREAM, whoever serves it.
+    key = os.environ.get("DEFAULT_MODELS_API_KEY", "").strip()
+    has_key = bool(key) and "REPLACE_WITH" not in key
     wait_for_app()
 
     with client() as admin:
@@ -322,13 +364,13 @@ def main() -> int:
 
         check(admin.put("/api/configurations/pii-detection", json={"enabled": True}), "enabling PII detection")
         say("PII detection is on")
-        ensure_connection(admin)
+        ensure_sources(admin)
         publish_conventions(admin)
 
         register_with_gateway(admin)
 
         if not has_key:
-            say("NVIDIA key is still the placeholder, so compilation was not enabled.")
+            say("The model key is still the placeholder, so compilation was not enabled.")
             say("Set DEFAULT_MODELS_API_KEY in .env, run  .\\scripts\\stack.ps1 restart , then re-run this script.")
             return 0
 

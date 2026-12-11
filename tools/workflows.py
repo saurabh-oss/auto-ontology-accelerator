@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,30 +29,31 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 sys.path.insert(0, str(ROOT / "mcp-gateway"))
 sys.path.insert(0, str(ROOT / "agents"))
 
 from policy import SCENARIO_NOW, PolicyEngine  # noqa: E402
 from warehouse import WarehouseLookup  # noqa: E402
 
-POLICIES, PACKS = str(ROOT / "policies"), str(ROOT / "semantic-packs")
+POLICIES, PACKS = str(CONTENT / "policies"), str(CONTENT / "semantic-packs")
 
 
 def contracts() -> list[dict[str, Any]]:
-    return [yaml.safe_load(p.read_text(encoding="utf-8")) for p in sorted((ROOT / "workflows").glob("*.yaml"))]
+    return [yaml.safe_load(p.read_text(encoding="utf-8")) for p in sorted((CONTENT / "workflows").glob("*.yaml"))]
 
 
 def consistency(spec: dict[str, Any]) -> list[str]:
     problems: list[str] = []
     agent = spec.get("agent") or {}
     approvers = spec.get("approvers") or []
-    if not (ROOT / str(agent.get("module", ""))).is_file():
+    if not (CONTENT / str(agent.get("module", ""))).is_file():
         problems.append(f"agent module {agent.get('module')} does not exist")
     if agent.get("identity") in [a.get("identity") for a in approvers]:
         problems.append(f"{agent.get('identity')} is both the proposing agent and an approver")
 
     reads = spec.get("reads") or {}
-    pack_path = ROOT / str(reads.get("pack", ""))
+    pack_path = CONTENT / str(reads.get("pack", ""))
     if not pack_path.is_file():
         problems.append(f"pack {reads.get('pack')} does not exist")
     else:
@@ -87,7 +89,7 @@ def rehearse(spec: dict[str, Any]) -> list[tuple[bool, str, str]]:
     """Run the agent's logic on certified evidence and decide each proposal. Returns (ok, name, detail)."""
     import runtime
 
-    module_path = ROOT / spec["agent"]["module"]
+    module_path = CONTENT / spec["agent"]["module"]
     loaded = importlib.util.spec_from_file_location(module_path.stem, module_path)
     agent = importlib.util.module_from_spec(loaded)
     loaded.loader.exec_module(agent)

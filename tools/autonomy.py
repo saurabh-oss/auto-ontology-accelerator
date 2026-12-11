@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 sys.path.insert(0, str(ROOT / "mcp-gateway"))
 
 from ledger import load, replay, scorecard  # noqa: E402
@@ -57,7 +59,7 @@ def show_scorecard(records: list[dict], as_json: bool) -> int:
 
 
 def show_replay(records: list[dict], policy_dir: str, as_json: bool) -> int:
-    result = replay(records, policy_dir, str(ROOT / "semantic-packs"))
+    result = replay(records, policy_dir, str(CONTENT / "semantic-packs"))
     if as_json:
         print(json.dumps(result, indent=2))
         return 0

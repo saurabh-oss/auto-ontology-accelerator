@@ -17,11 +17,11 @@ import runtime
 
 
 def main() -> int:
-    known = sorted(p.stem for p in (runtime.ROOT / "workflows").glob("*.yaml"))
+    known = sorted(p.stem for p in (runtime.CONTENT / "workflows").glob("*.yaml"))
     if len(sys.argv) < 2 or sys.argv[1] not in known:
         print(f"usage: python agents/run.py <workflow> [--evidence certified-sql] [--resume]\nworkflows: {', '.join(known)}")
         return 2
-    path = runtime.ROOT / runtime.contract(sys.argv.pop(1))["agent"]["module"]
+    path = runtime.CONTENT / runtime.contract(sys.argv.pop(1))["agent"]["module"]
     loaded = importlib.util.spec_from_file_location(path.stem, path)
     agent = importlib.util.module_from_spec(loaded)
     loaded.loader.exec_module(agent)

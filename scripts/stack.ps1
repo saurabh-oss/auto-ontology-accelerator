@@ -15,6 +15,10 @@
   .\scripts\stack.ps1 down          # stop, keep data
   .\scripts\stack.ps1 destroy       # stop and DELETE all volumes (asks first; -Yes to skip)
   .\scripts\stack.ps1 compose <any docker compose arguments>
+
+  Content (packs, policies, workflows, agents, sources.yaml) is read from
+  AOA_CONTENT_DIR in .env, or this repository when it is unset. The synthetic
+  warehouse (docker-compose.demo.yml) is added unless AOA_DEMO_DATA=false.
 #>
 
 # No param() block on purpose: PowerShell would bind pass-through flags such as
@@ -22,6 +26,7 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+. (Join-Path $PSScriptRoot "_settings.ps1")
 
 $actions = "up", "down", "build", "ps", "logs", "restart", "reseed", "destroy", "urls", "models", "compose"
 $action = if ($args.Count -gt 0) { [string]$args[0] } else { "up" }
@@ -48,27 +53,38 @@ $base = @(
     "-f", "upstream/auto-ontology/docker-compose.yml",
     "-f", "docker-compose.accelerator.yml"
 )
+$demo = Test-DemoData $root
+if ($demo) { $base += @("-f", "docker-compose.demo.yml") }
+# Compose resolves relative paths against upstream/auto-ontology/, so the content
+# directory is handed over absolute. Restored afterwards (see Invoke-Compose).
+$contentDir = Get-ContentDir $root
+foreach ($dir in "semantic-packs", "policies", "workflows", "agents") {
+    if (-not (Test-Path -LiteralPath "$contentDir/$dir" -PathType Container)) {
+        throw "The content directory $contentDir has no $dir/ folder. Create the layout with: .\scripts\init_content.ps1 '$contentDir'"
+    }
+}
 if ($tools) { $base += @("--profile", "tools") }
 # The on-demand toolbox service lives behind the "run" profile.
 if ($action -eq "compose" -or $action -eq "build") { $base += @("--profile", "run") }
 
 function Invoke-Compose([string[]]$ComposeArgs) {
-    & docker @base @ComposeArgs
+    $before = $env:AOA_CONTENT_DIR
+    $env:AOA_CONTENT_DIR = $contentDir
+    try { & docker @base @ComposeArgs } finally { $env:AOA_CONTENT_DIR = $before }
     if ($LASTEXITCODE -ne 0) { throw "docker compose $($ComposeArgs -join ' ') failed (exit $LASTEXITCODE)." }
 }
 
-function Get-EnvValue([string]$Name) {
-    $m = Select-String -Path ".env" -Pattern "^$Name=(.*)$" | Select-Object -First 1
-    if ($m) { $m.Matches[0].Groups[1].Value } else { "" }
-}
+function Get-EnvValue([string]$Name) { Get-DotEnvValue $root $Name }
 
 function Show-Urls {
     Write-Host ""
     Write-Host "  Web UI            $(Get-EnvValue 'APP_URL')" -ForegroundColor Green
     Write-Host "  Guardrail gateway $(Get-EnvValue 'AUTO_ONTOLOGY_MCP_PUBLIC_URL')   (MCP endpoint: /mcp, health: /health)" -ForegroundColor Green
     Write-Host "  Admin sign-in     $(Get-EnvValue 'AUTO_ONTOLOGY_ADMIN_EMAIL')  (password: AUTO_ONTOLOGY_ADMIN_PASSWORD in .env)"
+    if ($contentDir -ne ($root -replace "\\", "/")) { Write-Host "  Content           $contentDir" }
+    if (-not $demo) { Write-Host "  Demo data         off (AOA_DEMO_DATA=false): warehouses come from sources.yaml" }
     if ((Get-EnvValue 'DEFAULT_MODELS_API_KEY') -match 'REPLACE_WITH') {
-        Write-Host "  NVIDIA key is still the placeholder: ingestion, compilation and chat will fail until it is set in .env and you run: .\scripts\stack.ps1 restart" -ForegroundColor Yellow
+        Write-Host "  Model key is still the placeholder: ingestion, compilation and chat will fail until DEFAULT_MODELS_API_KEY is set in .env and you run: .\scripts\stack.ps1 restart" -ForegroundColor Yellow
     }
 }
 
@@ -92,6 +108,7 @@ switch ($action) {
         $raw | ConvertFrom-Json | ConvertTo-Json -Depth 5
     }
     "reseed" {
+        if (-not $demo) { throw "reseed regenerates the synthetic warehouse, which is off (AOA_DEMO_DATA=false in .env)." }
         $env:AOA_DW_FORCE_RELOAD = "1"
         try { Invoke-Compose @("run", "--rm", "aoa-seed") } finally { Remove-Item Env:AOA_DW_FORCE_RELOAD -ErrorAction SilentlyContinue }
         Write-Host "Warehouse regenerated. To re-ingest it: .\scripts\stack.ps1 restart ingestion-service" -ForegroundColor Yellow

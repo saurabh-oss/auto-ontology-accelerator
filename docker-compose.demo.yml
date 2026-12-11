@@ -1,0 +1,41 @@
+# Auto Ontology Accelerator - demo data overlay
+#
+# Creates the synthetic enterprise warehouse (enterprise_dw, in the stack's own
+# Postgres) that the worked example's packs, policies and workflows read.
+# .\scripts\stack.ps1 layers it on top of docker-compose.accelerator.yml unless
+# AOA_DEMO_DATA=false in .env; leave it out when Auto Ontology reads your own
+# warehouse (see docs/PRODUCTION.md).
+#
+# Paths resolve against upstream/auto-ontology/, like the main overlay.
+
+services:
+  ingestion-service:
+    depends_on:
+      # Ingestion sweeps the source databases once at startup, so the synthetic
+      # warehouse has to exist before it starts.
+      aoa-seed:
+        condition: service_completed_successfully
+
+  # One-shot: (re)creates the synthetic enterprise warehouse and its
+  # SELECT-only reader role. Idempotent; skips if the data is already there
+  # unless AOA_DW_FORCE_RELOAD=1.
+  aoa-seed:
+    image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    container_name: aoa-seed
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AOA_DW_DATABASE: ${AOA_DW_DATABASE:-enterprise_dw}
+      AOA_DW_READER_USER: ${AOA_DW_READER_USER:-aoa_reader}
+      AOA_DW_READER_PASSWORD: ${AOA_DW_READER_PASSWORD}
+      AOA_DW_HISTORY_DAYS: ${AOA_DW_HISTORY_DAYS:-180}
+      AOA_DW_FORCE_RELOAD: ${AOA_DW_FORCE_RELOAD:-0}
+    volumes:
+      - ../../synthetic-data:/seed:ro
+    entrypoint: ["bash", "/seed/seed.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy

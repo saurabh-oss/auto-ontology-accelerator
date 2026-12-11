@@ -1,0 +1,20 @@
+# The warehouses Auto Ontology reads, registered by scripts/bootstrap.ps1.
+#
+# Each `connection` is passed to Auto Ontology as written, so any type it
+# supports works: postgresql, snowflake, databricks, bigquery, trino, mysql,
+# clickhouse, duckdb and others. Use a read-only account. Write secrets as
+# ${NAME}: bootstrap reads them from .env, so nothing secret lives in this file.
+# A source already registered is left alone.
+#
+# This one is the synthetic warehouse of the worked example, which the demo
+# overlay creates (AOA_DEMO_DATA=true). Your own content directory has its own
+# sources.yaml (see docs/PRODUCTION.md).
+sources:
+  - name: synthetic enterprise warehouse
+    connection:
+      type: postgresql
+      host: postgres
+      port: "5432"
+      database: ${AOA_DW_DATABASE}
+      user: ${AOA_DW_READER_USER}
+      password: ${AOA_DW_READER_PASSWORD}

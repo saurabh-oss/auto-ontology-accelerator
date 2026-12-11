@@ -1,0 +1,43 @@
+# The warehouses Auto Ontology reads, registered by scripts/bootstrap.ps1.
+#
+# Each `connection` is passed to Auto Ontology as written, so any type it
+# supports works (postgresql, mysql, snowflake, databricks, bigquery, trino,
+# clickhouse, duckdb and others; the fields are those of its "Add connection"
+# form). Use a read-only account. Write secrets as ${NAME}: bootstrap reads
+# them from the accelerator's .env, so nothing secret lives in this file. A
+# source already registered is left alone; bootstrap tests the others first.
+#
+# The containers must be able to reach the host you name. Agents run on an
+# internal network that reaches only the gateway and the stack's own Postgres,
+# so `-Evidence certified-sql` works only against that one (docs/GAPS.md).
+sources: []
+
+# Examples (uncomment and adapt one):
+#
+# sources:
+#   - name: analytics warehouse
+#     connection:
+#       type: postgresql
+#       host: warehouse.internal.example
+#       port: "5432"
+#       database: analytics
+#       user: aoa_reader
+#       password: ${WAREHOUSE_READER_PASSWORD}
+#
+#   - name: snowflake
+#     connection:
+#       type: snowflake
+#       account: myorg-myaccount
+#       warehouse: ANALYTICS_WH
+#       database: ANALYTICS
+#       user: AOA_READER
+#       private_key: ${SNOWFLAKE_PRIVATE_KEY}
+#       schemas: [MARKETING]
+#
+#   - name: databricks
+#     connection:
+#       type: databricks
+#       host: adb-1234567890.12.azuredatabricks.net
+#       http_path: /sql/1.0/warehouses/abc123
+#       database: main
+#       password: ${DATABRICKS_TOKEN}

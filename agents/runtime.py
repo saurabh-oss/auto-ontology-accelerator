@@ -49,6 +49,9 @@ import httpx
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+# Your content: semantic-packs/, policies/, workflows/, agents/ and sources.yaml. The
+# repository holds a worked example; AOA_CONTENT points elsewhere (see docs/PRODUCTION.md).
+CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 GATEWAY = os.environ.get("AOA_GATEWAY_URL", "http://localhost:8080").rstrip("/")
 OUT_DIR = ROOT / "var" / "agent"
 SECRETS_DIR = ROOT / "var" / "secrets"
@@ -90,7 +93,7 @@ def normalise_rows(raw: Any) -> list[dict[str, Any]]:
 
 
 def contract(workflow: str) -> dict[str, Any]:
-    return yaml.safe_load((ROOT / "workflows" / f"{workflow}.yaml").read_text(encoding="utf-8"))
+    return yaml.safe_load((CONTENT / "workflows" / f"{workflow}.yaml").read_text(encoding="utf-8"))
 
 
 def secrets_file(identity: str) -> Path:
@@ -203,7 +206,7 @@ def certified_evidence(statements: dict[str, str]) -> dict[str, Evidence]:
 
 
 def pack_sql(pack_file: str, metric: str) -> str:
-    pack = yaml.safe_load((ROOT / "semantic-packs" / pack_file).read_text(encoding="utf-8"))
+    pack = yaml.safe_load((CONTENT / "semantic-packs" / pack_file).read_text(encoding="utf-8"))
     return next(m["sql"] for m in pack["metrics"] if m["name"] == metric)
 
 

@@ -15,17 +15,19 @@ Run through the tools container:  .\\scripts\\verify_policies.ps1
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 sys.path.insert(0, str(ROOT / "mcp-gateway"))
 
 from policy import PolicyEngine, run_scenarios  # noqa: E402
 
 
 def verify() -> int:
-    policy_dir, packs_dir = str(ROOT / "policies"), str(ROOT / "semantic-packs")
+    policy_dir, packs_dir = str(CONTENT / "policies"), str(CONTENT / "semantic-packs")
     actions = PolicyEngine(policy_dir, packs_dir).describe()["actions"]
     results = run_scenarios(policy_dir, packs_dir)
     failures = 0

@@ -22,6 +22,7 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | --- | --- |
 | Understand ontologies, Auto Ontology and this project from scratch | [`docs/CONCEPTS.md`](docs/CONCEPTS.md) |
 | Build a governed agentic workflow of your own | [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md) |
+| Run it on your own definitions and warehouse | [`docs/PRODUCTION.md`](docs/PRODUCTION.md) |
 | Plan this on Databricks with Unity Catalog, Snowflake, BigQuery or others | [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) |
 | See two use cases played back, step by step | [the website](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases), or [below](#two-worked-use-cases) |
 | Demonstrate it to someone, step by step | [`docs/DEMO.md`](docs/DEMO.md) |
@@ -154,7 +155,7 @@ The pictures are generated from `site/` by `.\scripts\site_screenshots.ps1`. The
 
 ## Quickstart (Windows 10/11)
 
-You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (WSL 2 backend), Git for Windows, and a free API key from [build.nvidia.com](https://build.nvidia.com) (starts with `nvapi-`). No GPU and no local Python are required.
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (WSL 2 backend), Git for Windows, and a free API key from [build.nvidia.com](https://build.nvidia.com) (starts with `nvapi-`; another OpenAI-compatible provider can stand in, see [`docs/PRODUCTION.md`](docs/PRODUCTION.md)). No GPU and no local Python are required.
 
 ```powershell
 git clone https://github.com/Saurabh-OSS/auto-ontology-accelerator.git
@@ -181,6 +182,19 @@ notepad .env
 Semantic compilation starts after step 4. On a free key it takes about 15 minutes, because the model gate paces every model call to stay inside the free quota. When **Settings → Semantic Compilation** in the UI reports it is ready, run `.\scripts\bootstrap.ps1` once more to register the certified KPIs. Re-running it at any time is safe.
 
 If PowerShell refuses to run the scripts, start it with `powershell -ExecutionPolicy Bypass` or run `Set-ExecutionPolicy -Scope Process Bypass` first.
+
+### With your own definitions and data
+
+The repository's packs, policies, workflows and agents are a worked example. To use your own, keep them in a directory of their own and point the stack at it. To leave out the synthetic warehouse, list your warehouses in that directory's `sources.yaml`:
+
+```powershell
+.\scripts\init_content.ps1 C:\work\decision-content -Example   # layout, plus the worked example to start from
+# in .env:  AOA_CONTENT_DIR=C:/work/decision-content   and   AOA_DEMO_DATA=false
+.\scripts\stack.ps1 up
+.\scripts\bootstrap.ps1                                           # tests and registers each source in sources.yaml
+```
+
+[`docs/PRODUCTION.md`](docs/PRODUCTION.md) covers the content directory, connecting a warehouse, choosing another model provider, and what is not ready for production. In short: the accelerator's own checks still read PostgreSQL only.
 
 ## Try it
 
@@ -397,6 +411,7 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Gateway guardrails, evidence guards, policy engine and decision ledger | Verified | 118 tests against a fake upstream (including a request carrying two credentials; evidence with its certified filters in a comment, in another case, weakened by `OR`, or reading none of the decision's tables; a target rewritten in another case or with an invisible character; undeclared fields; a number too large to read; an unanswered restricted-data flag; a retry after a reported failure; a budget the warehouse does not confirm; an action defined in two files), plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence, and a registered API token of an administrator other than the bootstrap admin |
 | Action policies behave as their scenarios say | Verified | `verify_policies.ps1`: 3 actions, 3 examples and 42 scenarios; every limit tripped by at least one |
 | An agent holds only its own credential | Verified | probed from inside the `aoa-agent` container: no `.env` secrets in its environment; no `var/secrets`, registry, ledger or `policies/` on its filesystem; upstream's backend, the web app, the MCP server, the model gate and the internet unreachable; only the gateway and the warehouse's read-only role. Both agents then ran end to end from it |
+| Your own content directory, and the stack without demo data | Verified | an example content directory outside the repository passed all three verifiers on a fresh warehouse, and the marketing agent ran from it end to end through a gateway reading its policies; an empty one failed each verifier. Compose config renders with and without the demo overlay. Bootstrap recognised an already-registered source from `sources.yaml`, and stopped before registering a source with an unset secret or an unreachable host. Other warehouse types and model providers have not been run ([`docs/PRODUCTION.md`](docs/PRODUCTION.md)) |
 | Workflow contracts are consistent and rehearse as stated | Verified | `verify_workflows.ps1`: 2 contracts, 6 rehearsal steps, on certified SQL with the gateway's own policy engine |
 | A second workflow from files alone | Verified | the onboarding workflow is a KPI, a policy file, an agent module and a contract; no gateway code names either workflow or its actions |
 | Propose, decide and record through the live gateway | Verified | marketing: one `AUTO_EXECUTE` ($4,357.08, carried out, outcome recorded) and one `ESCALATE` ($29,117.01). Onboarding, in shadow mode: four `ESCALATE`, three of which policy would have allowed |
@@ -418,9 +433,11 @@ Answers are produced by a model and are not deterministic. Before the convention
 ```text
 auto-ontology-accelerator/
 ├── docker-compose.accelerator.yml   overlay applied on top of upstream's compose file
+├── docker-compose.demo.yml          the synthetic warehouse's seed job (left out with AOA_DEMO_DATA=false)
+├── sources.yaml                     the warehouses bootstrap registers (here: the synthetic one)
 ├── upstream.lock                    upstream commit this was built and tested against
 ├── .env.example                     every setting, documented
-├── scripts/                         setup, stack, bootstrap, verify_*, run_agent, approve, autonomy, demo, site_screenshots (PowerShell)
+├── scripts/                         setup, stack, bootstrap, init_content, verify_*, run_agent, approve, autonomy, demo, site_screenshots (PowerShell)
 ├── synthetic-data/                  warehouse generator (SQL) and the seed job
 ├── semantic-packs/                  certified KPI definitions with goldens and traps
 ├── policies/                        declared actions: limits, mode, approver roles, scenarios
@@ -428,8 +445,8 @@ auto-ontology-accelerator/
 ├── mcp-gateway/                     guardrail gateway, policy engine and decision ledger (FastAPI), and tests
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          shared agent loop and the two sample workflow agents
-├── tools/                           pack, policy and workflow verifiers, approvals, autonomy report, bootstrap, site_tour_data
-├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
+├── tools/                           pack, policy and workflow verifiers, approvals, autonomy report, bootstrap, site_tour_data, content-template/
+├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, PRODUCTION.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
 ├── video-kit/                       captures from real runs, two video scripts, and the tools that rendered them
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
@@ -449,6 +466,7 @@ auto-ontology-accelerator/
 | Autonomy scorecard; replay a candidate policy | `.\scripts\autonomy.ps1` · `.\scripts\autonomy.ps1 replay <folder>` |
 | Prepare a demonstration: empty the record (archived, not deleted), write a candidate policy, run a probe | `.\scripts\demo.ps1 reset` · `candidate` · `spoof` · `drift` · `status` |
 | Regenerate the warehouse | `.\scripts\stack.ps1 reseed` |
+| Start a content directory of your own | `.\scripts\init_content.ps1 <dir>` · add `-Example` |
 | pgAdmin as well | `.\scripts\stack.ps1 up -Tools` |
 | Delete everything, including data | `.\scripts\stack.ps1 destroy` |
 | Regenerate the README's website pictures (needs Edge or Chrome) | `.\scripts\site_screenshots.ps1` |

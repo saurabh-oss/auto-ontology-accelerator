@@ -18,7 +18,7 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | 8 | Tools are `retrieve`, `run_sql`, `submit` | Those are the answering agent's internal steps. The MCP tools are `ask_question`, `check_answerable`, `check_readiness`, `search_terms`, `get_term`, and four more | Docs and the tool-budget logic use the real names |
 | 9 | Agents can be given roles such as `marketing_analyst` by header | Upstream has exactly two roles, `admin` and `viewer` | Client-sent role headers are stripped. Policy roles are assigned by the gateway's agent registry |
 | 10 | Synthetic data loads into the `postgres` database with the superuser | Upstream keeps its own state in the `auto_ontology` database and reaches sources through connections | Separate `enterprise_dw` database, reached with a `SELECT`-only role |
-| 11 | A connection string in `.env` is equivalent to a connection added in the UI | Upstream reads one or the other, and its `check_readiness` tool only recognises managed connections, so an env-only setup always reports "no database connection" | Bootstrap registers the warehouse as a managed connection; `CONNECTION_STRINGS` is left empty |
+| 11 | A connection string in `.env` is equivalent to a connection added in the UI | Upstream reads one or the other, and its `check_readiness` tool only recognises managed connections, so an env-only setup always reports "no database connection" | Bootstrap registers every warehouse in `sources.yaml` as a managed connection, testing it first; `CONNECTION_STRINGS` is left empty |
 
 ## 2. Defects in the scaffold itself
 
@@ -100,7 +100,11 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R10. Observability.** Structured audit lines exist; OpenTelemetry traces and metrics do not.
 
-**R11. Non-Windows helper scripts.** The compose overlay and containers are platform-neutral; the convenience scripts are PowerShell only. On a Linux host, `aoa-var-init` hands the `var/` directories to the containers' users (10001 and 10003), so the host user then needs `sudo` to read the secret files directly.
+**R11. Non-Windows helper scripts.** The compose overlay and containers are platform-neutral; the convenience scripts are PowerShell only, `init_content.ps1` included. On a Linux host, `aoa-var-init` hands the `var/` directories to the containers' users (10001 and 10003), so the host user then needs `sudo` to read the secret files directly.
+
+**R13. The accelerator's own warehouse reads are PostgreSQL only.** Auto Ontology connects to any warehouse it supports, and the bootstrap registers any of them from `sources.yaml` (only PostgreSQL has been run). But three parts read a warehouse themselves, with a PostgreSQL driver: the pack verifier, the gateway's `verify` lookups, and the agents' certified-SQL mode with the workflow rehearsal. On another warehouse the verifier cannot run your packs, a `verify` field escalates every proposal that relies on it (safe, but nothing runs unattended), and agents must ask Auto Ontology. The agents' network also reaches only the stack's own Postgres. Separately, goldens are stable only on deterministic data: on a warehouse that changes daily they must be computed over a closed period or a fixture, and a check that tells drift from new data is not built. See [PRODUCTION.md](PRODUCTION.md).
+
+**R14. Deployment.** One machine, Docker Compose, plain HTTP on loopback. There are no Kubernetes manifests or TLS for the gateway and model gate, and the bootstrap reads secrets from `.env` rather than a secrets manager (upstream supports HashiCorp Vault for its own connection credentials). The content directory (`AOA_CONTENT_DIR`) and the optional demo data (`AOA_DEMO_DATA`) are the first steps; see [PRODUCTION.md](PRODUCTION.md).
 
 **R12. Integration tests in CI.** CI runs the gateway and model-gate tests, the pack drift check, the policy scenarios and the workflow rehearsals. Nothing in CI starts upstream or the gateway as a service, so the bootstrap, the MCP smoke test, the command-line approval tool and the agents' live path are only run by hand.
 

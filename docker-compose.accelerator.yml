@@ -13,13 +13,21 @@
 # directory of the FIRST file, i.e. upstream/auto-ontology/. So "./mcp" below is
 # upstream's MCP package and "../../" is this repository's root.
 #
+# CONTENT: packs, policies, workflows, agents and sources.yaml are read from
+# AOA_CONTENT_DIR (stack.ps1 sets it to an absolute path; it defaults to this
+# repository, whose content is the worked example). See docs/PRODUCTION.md.
+#
+# DEMO DATA: the synthetic warehouse is created by docker-compose.demo.yml,
+# which stack.ps1 adds unless AOA_DEMO_DATA=false.
+#
 # What the overlay changes about upstream's defaults:
 #   * containers read this repo's .env, so nothing is written inside upstream/
 #   * the backend (3001) and ingestion (3002) ports are NOT published: both
 #     trust x-auto-ontology-user-id / have no auth of their own
 #   * every published port binds to 127.0.0.1 and is configurable
 #   * adds upstream's MCP server (upstream ships it but does not compose it)
-#   * adds the synthetic warehouse seed job and the guardrail gateway
+#   * adds the guardrail gateway (and, in docker-compose.demo.yml, the
+#     synthetic warehouse seed job)
 #   * routes every model call through a pacing proxy (aoa-model-gate), because
 #     the free build.nvidia.com tier refuses bursts above ~40 requests/minute
 #   * runs agents in their own container (aoa-agent) on an internal network that
@@ -90,10 +98,6 @@ services:
     depends_on:
       aoa-model-gate:
         condition: service_started
-      # Ingestion sweeps the source databases once at startup, so the synthetic
-      # warehouse has to exist before it starts.
-      aoa-seed:
-        condition: service_completed_successfully
 
   auto-ontology-frontend:
     container_name: aoa-frontend
@@ -138,30 +142,6 @@ services:
       auto-ontology-frontend:
         condition: service_started
 
-  # One-shot: (re)creates the synthetic enterprise warehouse and its
-  # SELECT-only reader role. Idempotent; skips if the data is already there
-  # unless AOA_DW_FORCE_RELOAD=1.
-  aoa-seed:
-    image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
-    container_name: aoa-seed
-    restart: "no"
-    environment:
-      PGHOST: postgres
-      PGPORT: "5432"
-      PGUSER: ${POSTGRES_USER:-postgres}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-      AOA_DW_DATABASE: ${AOA_DW_DATABASE:-enterprise_dw}
-      AOA_DW_READER_USER: ${AOA_DW_READER_USER:-aoa_reader}
-      AOA_DW_READER_PASSWORD: ${AOA_DW_READER_PASSWORD}
-      AOA_DW_HISTORY_DAYS: ${AOA_DW_HISTORY_DAYS:-180}
-      AOA_DW_FORCE_RELOAD: ${AOA_DW_FORCE_RELOAD:-0}
-    volumes:
-      - ../../synthetic-data:/seed:ro
-    entrypoint: ["bash", "/seed/seed.sh"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-
   # One-shot, before anything writes under var/: gives each directory to the
   # unprivileged user that writes it (tools and agents run as 10003, the gateway
   # as 10001), and closes the secret directories to everyone else. The only step
@@ -198,12 +178,15 @@ services:
     env_file:
       - ../../.env
     environment:
-      PGHOST: postgres
-      PGPORT: "5432"
+      PGHOST: ${AOA_DW_HOST:-postgres}
+      PGPORT: ${AOA_DW_PORT:-5432}
       AOA_API_URL: http://auto-ontology-frontend:3000
       AOA_GATEWAY_URL: http://aoa-gateway:8080
+      AOA_CONTENT: /content
     volumes:
       - ../..:/work
+      # Read-write: scripts/init_content.ps1 writes a new content directory here.
+      - ${AOA_CONTENT_DIR:-../..}:/content
     working_dir: /work
     depends_on:
       aoa-var-init:
@@ -213,7 +196,8 @@ services:
   #   no .env: the only secret it gets is the warehouse's read-only password
   #   one credential: run_agent.ps1 mounts that agent's own token file at
   #     /run/aoa/credentials.json; no other token, no approver, no admin
-  #   read-only: its code, contracts and packs; it can write only var/agent
+  #   read-only: its code, contracts and packs (only those three directories of
+#     the content directory); it can write only var/agent
   #     (the stand-in for the systems it acts on) and /tmp
   #   the agents network: the gateway and the warehouse, nothing else
   # It cannot see the decision ledger, the audit log, the agent registry or
@@ -228,15 +212,18 @@ services:
     environment:
       AOA_GATEWAY_URL: http://aoa-gateway:8080
       AOA_AGENT_CREDENTIALS: /run/aoa/credentials.json
-      PGHOST: postgres
-      PGPORT: "5432"
+      AOA_CONTENT: /content
+      PGHOST: ${AOA_DW_HOST:-postgres}
+      PGPORT: ${AOA_DW_PORT:-5432}
       AOA_DW_DATABASE: ${AOA_DW_DATABASE:-enterprise_dw}
       AOA_DW_READER_USER: ${AOA_DW_READER_USER:-aoa_reader}
       AOA_DW_READER_PASSWORD: ${AOA_DW_READER_PASSWORD}
     volumes:
+      # The shared loop (agents/runtime.py, agents/run.py) comes from this repository.
       - ../../agents:/work/agents:ro
-      - ../../workflows:/work/workflows:ro
-      - ../../semantic-packs:/work/semantic-packs:ro
+      - ${AOA_CONTENT_DIR:-../..}/agents:/content/agents:ro
+      - ${AOA_CONTENT_DIR:-../..}/workflows:/content/workflows:ro
+      - ${AOA_CONTENT_DIR:-../..}/semantic-packs:/content/semantic-packs:ro
       - ../../var/agent:/work/var/agent
     working_dir: /work
     read_only: true
@@ -270,8 +257,8 @@ services:
       AOA_MAX_QUESTIONS_PER_WINDOW: ${AOA_MAX_QUESTIONS_PER_WINDOW:-25}
       AOA_MAX_PROPOSALS_PER_WINDOW: ${AOA_MAX_PROPOSALS_PER_WINDOW:-60}
       # Read-only warehouse access, for policy fields declared with `verify`.
-      AOA_DW_HOST: postgres
-      AOA_DW_PORT: "5432"
+      AOA_DW_HOST: ${AOA_DW_HOST:-postgres}
+      AOA_DW_PORT: ${AOA_DW_PORT:-5432}
       AOA_DW_DATABASE: ${AOA_DW_DATABASE:-enterprise_dw}
       AOA_DW_READER_USER: ${AOA_DW_READER_USER:-aoa_reader}
       AOA_DW_READER_PASSWORD: ${AOA_DW_READER_PASSWORD}
@@ -284,9 +271,9 @@ services:
       AOA_AGENT_REGISTRY: /var/lib/aoa/agent-registry.json
       AOA_PACKS_DIR: /packs
     volumes:
-      - ../../policies:/policies:ro
+      - ${AOA_CONTENT_DIR:-../..}/policies:/policies:ro
       # Certified-rule guards for evidence SQL (the `guards:` sections).
-      - ../../semantic-packs:/packs:ro
+      - ${AOA_CONTENT_DIR:-../..}/semantic-packs:/packs:ro
       - ../../var/audit:/var/log/aoa
       # SHA-256 fingerprints of the API tokens allowed to act as agents.
       # Written by scripts/bootstrap.ps1; never contains a token.

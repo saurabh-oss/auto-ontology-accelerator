@@ -21,7 +21,7 @@ flowchart TB
     wf[("workflows/*.yaml<br/>contracts")]
     led[("Decision ledger<br/>var/audit/decisions.jsonl")]
     packs[("semantic-packs/*.yaml<br/>certified KPI SQL + goldens")]
-    seed["aoa-seed job"]
+    seed["aoa-seed job<br/>(demo data only)"]
   end
 
   subgraph upstream["NVIDIA Auto Ontology (unmodified, pinned in upstream.lock)"]
@@ -62,6 +62,8 @@ flowchart TB
   ing --> gate
   gate --> nim
 ```
+
+Packs, policies, workflows, agent modules and `sources.yaml` are read from a content directory (`AOA_CONTENT_DIR`, this repository by default), and the synthetic warehouse comes from a separate overlay, `docker-compose.demo.yml`, which `stack.ps1` adds unless `AOA_DEMO_DATA=false`. See [PRODUCTION.md](PRODUCTION.md).
 
 Only two ports are published on the host, both bound to `127.0.0.1`: the web app and the gateway. Upstream's backend and ingestion ports are deliberately not published (upstream's own compose file publishes them): the backend trusts whatever `x-auto-ontology-user-id` it is sent, and the ingestion service has no authentication.
 

@@ -25,7 +25,7 @@ from typing import Any
 import psycopg
 import yaml
 
-PACK_DIR = Path(__file__).resolve().parents[1] / "semantic-packs"
+PACK_DIR = Path(os.environ.get("AOA_CONTENT") or Path(__file__).resolve().parents[1]) / "semantic-packs"
 
 
 def connect() -> psycopg.Connection:
@@ -88,6 +88,9 @@ def rewrite_golden(path: Path, results: dict[str, list[dict[str, Any]]]) -> None
 def verify(write: bool) -> int:
     history_days = int(os.environ.get("AOA_DW_HISTORY_DAYS", "180"))
     failures = 0
+    if not any(PACK_DIR.glob("*.yaml")):
+        print(f"No packs in {PACK_DIR}.")
+        return 1
     with connect() as conn:
         for path in sorted(PACK_DIR.glob("*.yaml")):
             pack = yaml.safe_load(path.read_text(encoding="utf-8"))
