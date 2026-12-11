@@ -16,7 +16,7 @@ agents may do, so review it like code and run the verifiers in CI.
 | --- | --- | --- |
 | `sources.yaml` | The warehouses Auto Ontology reads, registered by `scripts/bootstrap.ps1`. Secrets as `${NAME}`, read from `.env`. | `bootstrap.ps1` tests each connection before registering it |
 | `semantic-packs/*.yaml` | Certified KPIs: complete SQL, a golden value, tempting wrong queries (traps), and `guards:` for filters that must always apply. | `scripts/verify_packs.ps1` |
-| `policies/*.yaml` | Actions agents may propose: fields, limits, approver roles, `duplicate` rule, `evidence.reads`, `verify` lookups, an example and scenarios. Start each in `mode: shadow`. | `scripts/verify_policies.ps1` |
+| `policies/*.yaml` | Actions agents may propose: fields, limits, approver roles, `duplicate` rule, `evidence.reads`, `verify` lookups, optionally `evidence.answers` (the certified answers a proposal must cite), `escalation` (expiry, a second approver, notify) and `execute` (a connector the gateway calls), an example and scenarios. Start each in `mode: shadow`. | `scripts/verify_policies.ps1` |
 | `workflows/*.yaml` | One contract per workflow: the decision, its owner, the agent and approver identities, the KPIs and actions it uses, the rehearsal. | `scripts/verify_workflows.ps1` |
 | `agents/*.py` | One module per workflow, for the shared loop `agents/runtime.py` in the accelerator. Optional: an agent in another language or framework only needs the gateway's HTTP calls. | `scripts/verify_workflows.ps1` (rehearsal) |
 

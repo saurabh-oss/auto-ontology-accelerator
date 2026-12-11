@@ -15,6 +15,18 @@ from typing import Any
 
 import psycopg
 
+# A certified result larger than this is not compared or handed out.
+MAX_ROWS = 2_000
+
+
+def _plain(value: Any) -> Any:
+    """A value as JSON carries it: numbers as numbers, dates and the rest as text."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
 
 class WarehouseLookup:
     def __init__(self, host: str, port: int, dbname: str, user: str, password: str) -> None:
@@ -31,6 +43,19 @@ class WarehouseLookup:
             host, int(env("AOA_DW_PORT") or env("PGPORT") or 5432), env("AOA_DW_DATABASE") or "enterprise_dw",
             env("AOA_DW_READER_USER") or "aoa_reader", password,
         )
+
+    def rows(self, metric: str, sql: str) -> list[dict[str, Any]]:
+        """Every row a certified metric's SQL returns now, as plain values, to compare an answer with."""
+        with psycopg.connect(
+            **self._connect, connect_timeout=5,
+            options="-c statement_timeout=15000 -c default_transaction_read_only=on",
+        ) as conn, conn.cursor() as cur:
+            cur.execute(sql)
+            columns = [c.name.lower() for c in cur.description or []]
+            found = cur.fetchmany(MAX_ROWS + 1)
+        if len(found) > MAX_ROWS:
+            raise ValueError(f"{metric} returns more than {MAX_ROWS} rows")
+        return [{c: _plain(v) for c, v in zip(columns, row)} for row in found]
 
     def __call__(self, field: str, sql: str, args: dict[str, Any]) -> Any:
         """The first column of the first row, or None when there is no row."""

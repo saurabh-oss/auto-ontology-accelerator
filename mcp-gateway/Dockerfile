@@ -9,7 +9,7 @@ COPY requirements.txt .
 # Every package pinned with hashes (compiled from requirements.in); pip refuses anything else.
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
-COPY app.py guardrails.py policy.py ledger.py ledger_store.py telemetry.py warehouse.py ./
+COPY app.py guardrails.py policy.py ledger.py ledger_store.py connectors.py telemetry.py warehouse.py ./
 # The ledger's schema and setup script. Kubernetes copies them out of this image
 # into the setup Job, which runs them on the Postgres image (psql).
 COPY sql ./sql

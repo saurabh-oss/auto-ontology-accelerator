@@ -41,6 +41,9 @@ QUESTIONS = {
         "(average daily spend before that)."
     ),
 }
+# The certified metric each answer must agree with. A proposal cites the answer
+# it rests on, and the gateway compares that answer with the metric's own SQL.
+METRICS = {"roas_collapse": "Inefficient Spend Ramp", "over_budget": "Budget Utilization"}
 REQUIRED_COLUMNS = {
     "roas_collapse": {"cmpgn_id", "roas_recent", "roas_prior", "daily_spend_recent_usd", "daily_spend_prior_usd"},
     "over_budget": {"cmpgn_id", "budget_utilization_pct"},
@@ -115,6 +118,8 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
             # Every query this decision rests on: the finding and the ROAS ranking
             # that chose the target. The gateway checks all of it against the packs.
             "evidence_sql": ev["roas_collapse"].sql + "\n;\n" + ev["campaign_summary"].sql,
+            # The finding the shift rests on, as the gateway passed it on.
+            "evidence_answers": runtime.cite(ev, "roas_collapse"),
         }))
 
     for row in ev["over_budget"].rows:
@@ -134,6 +139,7 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
                           f"(${overage:,.0f} over). Covering the overage from {donor['cmpgn_id']}, the lowest-ROAS "
                           f"active campaign ({number(donor['true_roas']):.2f})."),
             "evidence_sql": ev["over_budget"].sql + "\n;\n" + ev["campaign_summary"].sql,
+            "evidence_answers": runtime.cite(ev, "over_budget"),
         }))
     return proposals
 

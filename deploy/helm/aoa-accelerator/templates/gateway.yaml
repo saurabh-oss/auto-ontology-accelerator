@@ -118,6 +118,15 @@ spec:
             - {name: AOA_AGENT_REGISTRY, value: /var/lib/aoa/agent-registry.json}
             - {name: AOA_SIGN_IN_ROLES, value: /var/lib/aoa/people.json}
             {{- include "aoa.otelEnv" (dict "root" . "service" "aoa-gateway") | nindent 12 }}
+            {{- range $name, $value := .Values.gateway.actions.env }}
+            {{- if not (hasPrefix "AOA_ACTION_" $name) }}{{ fail (printf "gateway.actions.env: %s must start with AOA_ACTION_" $name) }}{{ end }}
+            - {name: {{ $name }}, value: {{ $value | quote }}}
+            {{- end }}
+            {{- range .Values.gateway.actions.secretKeys }}
+            {{- if not (hasPrefix "AOA_ACTION_" .) }}{{ fail (printf "gateway.actions.secretKeys: %s must start with AOA_ACTION_" .) }}{{ end }}
+            - name: {{ . }}
+              valueFrom: {secretKeyRef: {name: {{ required "gateway.actions.secretName is needed for secretKeys" $.Values.gateway.actions.secretName | quote }}, key: {{ . | quote }}}}
+            {{- end }}
             {{- if $tls }}
             - {name: UVICORN_SSL_CERTFILE, value: /tls/tls.crt}
             - {name: UVICORN_SSL_KEYFILE, value: /tls/tls.key}

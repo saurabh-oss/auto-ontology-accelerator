@@ -20,6 +20,9 @@ specific to it:
     QUESTIONS             one question per piece of evidence, with a fixed result shape
     REQUIRED_COLUMNS      the columns each answer must have, or the agent does not act
     certified_statements  the certified SQL for the same evidence (offline mode)
+    METRICS               which certified metric each piece of evidence answers;
+                          a proposal cites those answers (``cite``) so the gateway
+                          can compare them with the certified SQL before deciding
     findings(evidence)    lines describing what was found
     build_proposals(ev)   arithmetic on evidence rows -> [(action, params)]
     headline(action, p)   one line describing a proposal
@@ -30,8 +33,16 @@ Evidence comes from one of two places:
   --evidence ontology        (default) asks Auto Ontology through the gateway, as
                              the agent's own non-admin identity. Needs a compiled
                              ontology, i.e. an NVIDIA key.
-  --evidence certified-sql   runs the certified SQL from semantic-packs/ directly
-                             with the warehouse's read-only role. No model, no key.
+  --evidence certified-sql   runs the certified SQL from semantic-packs/: a metric
+                             named in METRICS through the gateway (POST /certified),
+                             anything else directly with the warehouse's read-only
+                             role. No model, no key.
+
+Every answer through the gateway has an id (``x-aoa-answer-id``), and the gateway
+keeps what it passed on. A proposal cites the answers it rests on, so the
+gateway checks the figures it saw rather than the ones the agent reports. An
+action whose policy names a connector is carried out by the gateway
+(``POST /decisions/{id}/execute``); any other is carried out here.
 """
 
 from __future__ import annotations
@@ -63,6 +74,9 @@ CREDENTIALS_FILE = os.environ.get("AOA_AGENT_CREDENTIALS", "")
 class Evidence:
     rows: list[dict[str, Any]]
     sql: str
+    # The id the gateway kept this answer under, and the certified metric it answers.
+    answer_id: str | None = None
+    metric: str | None = None
 
 
 class EvidenceError(RuntimeError):
@@ -154,6 +168,7 @@ class Gateway:
             if response.status_code != 200:
                 response.read()
                 raise EvidenceError(f"gateway answered HTTP {response.status_code}: {response.text[:200]}")
+            answer_id = response.headers.get("x-aoa-answer-id")
             for line in response.iter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -167,7 +182,15 @@ class Gateway:
                     answer = event.get("answer") or {}
         if not answer or not answer.get("sql_code"):
             raise EvidenceError("Auto Ontology returned no SQL for the question (is the ontology compiled?)")
-        return Evidence(normalise_rows(answer.get("sql_response_from_db")), str(answer["sql_code"]))
+        return Evidence(normalise_rows(answer.get("sql_response_from_db")), str(answer["sql_code"]), answer_id)
+
+    def certified(self, metric: str) -> Evidence:
+        """A certified metric, run by the gateway as the warehouse's read-only role and kept as an answer."""
+        response = self.post("/certified", {"metric": metric})
+        if response.status_code != 200:
+            raise EvidenceError(f"the gateway could not run '{metric}': HTTP {response.status_code} {response.text[:200]}")
+        body = response.json()
+        return Evidence(normalise_rows(body.get("rows")), str(body.get("sql") or ""), body.get("answer_id"), metric)
 
     def evaluate(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         response = self.post("/policy/evaluate", {"action": action, "params": params})
@@ -199,17 +222,33 @@ def ask_with_retry(gateway: Gateway, question: str, attempts: int = 2) -> Eviden
     raise AssertionError("unreachable")
 
 
-def certified_evidence(statements: dict[str, str]) -> dict[str, Evidence]:
-    """Run certified SQL directly, with the warehouse's read-only role. Offline mode only."""
+def cite(evidence: dict[str, Evidence], *keys: str) -> dict[str, str]:
+    """The answers a proposal rests on, as the gateway wants them: {certified metric: answer id}."""
+    return {e.metric: e.answer_id for e in (evidence[k] for k in keys) if e.metric and e.answer_id}
+
+
+def certified_evidence(statements: dict[str, str], gateway: "Gateway | None" = None,
+                       metrics: dict[str, str] | None = None) -> dict[str, Evidence]:
+    """Certified evidence without a model: each metric in ``metrics`` from the gateway
+    (so it is kept as an answer a proposal can cite), the rest run directly with
+    the warehouse's read-only role."""
+    out: dict[str, Evidence] = {}
+    direct = dict(statements)
+    if gateway is not None:
+        for key, metric in (metrics or {}).items():
+            if key in direct:
+                out[key] = gateway.certified(metric)
+                del direct[key]
+    if not direct:
+        return out
     import psycopg
 
-    out: dict[str, Evidence] = {}
     with psycopg.connect(
         host=os.environ.get("PGHOST", "postgres"), port=int(os.environ.get("PGPORT", "5432")),
         dbname=os.environ.get("AOA_DW_DATABASE", "enterprise_dw"),
         user=os.environ.get("AOA_DW_READER_USER", "aoa_reader"), password=os.environ["AOA_DW_READER_PASSWORD"],
     ) as conn, conn.cursor() as cur:
-        for key, sql in statements.items():
+        for key, sql in direct.items():
             cur.execute(sql)
             columns = [c.name for c in cur.description]
             out[key] = Evidence([dict(zip(columns, row)) for row in cur.fetchall()], " ".join(sql.split()))
@@ -234,12 +273,29 @@ def record(filename: str, entry: dict[str, Any]) -> None:
         handle.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **entry}, default=str) + "\n")
 
 
-def carry_out(agent: ModuleType, gateway: Gateway, decision_id: str, action: str, params: dict[str, Any]) -> None:
-    """The stand-in for a real system call, then the outcome back to the ledger."""
+def carry_out(agent: ModuleType, gateway: Gateway, decision_id: str, action: str, params: dict[str, Any],
+              executed_by: str = "agent") -> None:
+    """Carry an action out and print what happened.
+
+    An action whose policy names a connector is carried out by the gateway, which
+    records the outcome itself. Any other: the stand-in for a real system call
+    here, then the outcome back to the ledger.
+    """
+    if executed_by == "gateway":
+        done = gateway.post(f"/decisions/{decision_id}/execute", {})
+        if done.status_code != 200:
+            print(f"    !! the gateway did not carry it out: HTTP {done.status_code} {done.text[:200]}")
+            return
+        outcome = done.json().get("outcome") or {}
+        verb = "executed by the gateway" if outcome.get("status") == "executed" else "the gateway's connector failed"
+        print(f"    -> {verb} ({outcome.get('detail')})")
+        return
     record("executed_actions.jsonl", {"decision_id": decision_id, "action": action, "params": params, "executed_by": gateway.email})
     reported = gateway.post(f"/decisions/{decision_id}/outcome", {"status": "executed", "detail": agent.EXECUTION})
     if reported.status_code != 200:
         print(f"    !! the ledger refused the outcome: HTTP {reported.status_code} {reported.text[:200]}")
+        return
+    print(f"    -> executed ({agent.EXECUTION}; see var/agent/executed_actions.jsonl)")
 
 
 def resume(agent: ModuleType, gateway: Gateway) -> int:
@@ -248,9 +304,9 @@ def resume(agent: ModuleType, gateway: Gateway) -> int:
     print(f"[Tier 3] {len(approved)} approved action(s) to carry out")
     for d in approved:
         print(f"\n  {agent.headline(d['action'], d['params'])}")
-        print(f"    approved by {d['resolution']['by']}" + (f": {d['resolution']['note']}" if d["resolution"].get("note") else ""))
-        carry_out(agent, gateway, d["decision_id"], d["action"], d["params"])
-        print(f"    -> executed ({agent.EXECUTION}; see var/agent/executed_actions.jsonl)")
+        approvers = ", ".join(a.get("by", "") for a in d.get("approvals") or []) or d["resolution"]["by"]
+        print(f"    approved by {approvers}" + (f": {d['resolution']['note']}" if d["resolution"].get("note") else ""))
+        carry_out(agent, gateway, d["decision_id"], d["action"], d["params"], d.get("executed_by", "agent"))
     mine = lambda status: sum(d["proposed_by"] == gateway.email for d in gateway.decisions(status))  # noqa: E731
     print(f"\nstill waiting for a human: {mine('pending')}   rejected: {mine('rejected')}")
     return 0
@@ -277,10 +333,13 @@ def main(agent: ModuleType) -> int:
     # ---- Tier 1: diagnose (read-only) ----------------------------------------
     print("[Tier 1] diagnosing")
     try:
+        metrics = getattr(agent, "METRICS", {})
         if args.evidence == "ontology":
             found = {key: ask_with_retry(gateway, q) for key, q in agent.QUESTIONS.items()}
+            for key, e in found.items():
+                e.metric = metrics.get(key)
         else:
-            found = certified_evidence(agent.certified_statements())
+            found = certified_evidence(agent.certified_statements(), gateway, metrics)
         evidence = {key: require_shape(agent.REQUIRED_COLUMNS, key, e) for key, e in found.items()}
     except EvidenceError as err:
         print(f"  no usable evidence: {err}")
@@ -303,12 +362,14 @@ def main(agent: ModuleType) -> int:
         for reason in decision["reasons"]:
             print(f"      - {reason}")
         if decision["decision"] == "AUTO_EXECUTE":
-            carry_out(agent, gateway, decision["decision_id"], action, params)
-            print(f"    -> executed ({agent.EXECUTION}; see var/agent/executed_actions.jsonl)")
+            carry_out(agent, gateway, decision["decision_id"], action, params, decision.get("executed_by", "agent"))
         elif decision["decision"] == "ESCALATE" and decision.get("repeat_of"):
             print("    -> [Tier 3] already in the decision ledger; no second request raised")
         elif decision["decision"] == "ESCALATE":
-            print(f"    -> [Tier 3] waiting for {decision.get('escalate_to')} in the decision ledger")
+            needed = int(decision.get("approvals_required") or 1)
+            print(f"    -> [Tier 3] waiting for {decision.get('escalate_to')} in the decision ledger"
+                  + (f" ({needed} approvers)" if needed > 1 else "")
+                  + (f"; expires {decision['expires']}" if decision.get("expires") else ""))
         elif decision.get("repeat_of"):
             print("    -> a repeat; nothing done")
         else:

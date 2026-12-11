@@ -35,6 +35,18 @@ warehouse (``%(field)s`` placeholders take the proposal's own fields), and a
 proposal whose figure disagrees goes to a human. The engine calls a ``lookup``
 it is given; without one a verified field cannot be checked, so it escalates.
 
+A proposal may rest on *answers* (``evidence.answers``): it cites, by id, answers
+the gateway itself passed to the agent (a question to Auto Ontology, or a
+certified metric the gateway ran), one per certified metric. The engine checks
+that each was given to this agent recently, that it has a row for the
+proposal's target, and that its figures agree with the metric's certified SQL
+from semantic-packs/ run against the warehouse (``certify``). A model that
+paraphrased a definition, a time window or a grain gives other numbers, and
+the proposal goes to a human. Two more parts of a declaration concern what
+happens after a decision: ``escalation`` (when an escalation expires, how many
+approvers it needs, whom to notify) and ``execute`` (a connector through which
+the gateway, not the agent, carries out the action).
+
 Thresholds live in ``policies/*.yaml`` so they are reviewed and versioned like
 code. Each decision carries the SHA-256 of the policy files that produced it.
 """
@@ -66,7 +78,16 @@ DENY = "DENY"
 VERDICTS = (AUTO_EXECUTE, ESCALATE, DENY)
 MODES = ("enforce", "shadow")
 EVIDENCE_FIELD = "evidence_sql"
+# Answers the gateway gave the agent, cited as {certified metric name: answer id}.
+ANSWERS_FIELD = "evidence_answers"
+RESERVED_FIELDS = (EVIDENCE_FIELD, ANSWERS_FIELD)
+MAX_CITED_ANSWERS = 10
 FIELD_TYPES = ("string", "number", "boolean")
+CONNECTORS = ("webhook",)
+# A connector's address and secret come from the gateway's environment, and only
+# from variables named for that purpose, so a policy file cannot read others.
+_ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
+ENV_PREFIX = "AOA_ACTION_"
 SHADOW_REASON = "Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy."
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # The SQL dialect evidence is written in (that of the warehouse it was run against).
@@ -122,6 +143,11 @@ class Decision:
     tripped: list[str] = field(default_factory=list, repr=False)
     # The earlier decision this proposal repeats, when it is the same action on the same thing.
     repeat_of: str | None = None
+    # For an escalation: how many different approvers must approve, and when it lapses.
+    approvals_required: int = 1
+    expires: str | None = None
+    # Who carries the action out once it may run: the agent, or the gateway through a connector.
+    executed_by: str = "agent"
 
     def __post_init__(self) -> None:
         self.would_have = self.would_have or self.decision
@@ -137,6 +163,9 @@ class Decision:
             "mode": self.mode,
             "would_have": self.would_have,
             "repeat_of": self.repeat_of,
+            "approvals_required": self.approvals_required,
+            "expires": self.expires,
+            "executed_by": self.executed_by,
         }
 
 
@@ -223,6 +252,12 @@ class EvidenceGuards:
         self._dir = Path(packs_dir) if packs_dir else None
         self._stamp: tuple[tuple[str, float], ...] = ()
         self._guards: list[dict[str, Any]] = []
+        self._metrics: dict[str, dict[str, Any]] = {}
+
+    def metric(self, name: str) -> dict[str, Any] | None:
+        """A certified metric by name: {"sql": ..., "pack": file name}, or None."""
+        self._load()
+        return self._metrics.get(name)
 
     def _load(self) -> None:
         files = sorted(self._dir.glob("*.yaml")) if self._dir and self._dir.is_dir() else []
@@ -230,8 +265,13 @@ class EvidenceGuards:
         if stamp == self._stamp:
             return
         guards = []
+        metrics: dict[str, dict[str, Any]] = {}
         for f in files:
-            for g in (yaml.safe_load(f.read_text(encoding="utf-8")) or {}).get("guards") or []:
+            doc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            for m in doc.get("metrics") or []:
+                if isinstance(m, dict) and m.get("name") and isinstance(m.get("sql"), str):
+                    metrics.setdefault(str(m["name"]), {"sql": m["sql"], "pack": f.name})
+            for g in doc.get("guards") or []:
                 if isinstance(g, dict) and g.get("table") and g.get("require"):
                     required = []
                     for text in g["require"]:
@@ -240,7 +280,7 @@ class EvidenceGuards:
                         except SqlglotError:
                             required.append((str(text), None))   # an unreadable rule can never be met
                     guards.append({**g, "pack": f.name, "required": required, "where": _split_table(g["table"])})
-        self._guards, self._stamp = guards, stamp
+        self._guards, self._metrics, self._stamp = guards, metrics, stamp
 
     def violations(self, sql: str, reads: Iterable[str] = ()) -> list[str]:
         """The reasons evidence fails, as sentences. Empty when it passes."""
@@ -278,7 +318,7 @@ class EvidenceGuards:
             schema, name = _split_table(wanted)
             if not any(self._is(t, schema, name) for t in tables):
                 found.append((unreadable, f"Evidence SQL does not read {wanted}, which this decision rests on."))
-        return found
+        return list(dict.fromkeys(found))
 
     @staticmethod
     def _is(table: exp.Table, schema: str, name: str) -> bool:
@@ -324,6 +364,157 @@ class EvidenceGuards:
                               f"Evidence SQL reads {g['table']} without the certified filter(s) "
                               f"{', '.join(unique)} ({g.get('rule', g['pack'])})."))
         return found
+
+
+# --------------------------------------------------------------------------- #
+# Answers compared with certified results
+# --------------------------------------------------------------------------- #
+# Two figures closer than this agree whatever the tolerance: certified SQL rounds to cents.
+ABSOLUTE_SLACK = 0.005
+
+
+def _numeric(value: Any) -> float | None:
+    """A cell as a number, when it is one (numbers may arrive as text in JSON)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            return _number(float(value.strip()))
+        except ValueError:
+            return None
+    try:
+        return _number(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _cell(value: Any) -> Any:
+    """A cell as rows are matched on: numbers by value, text as a target is compared."""
+    number = None if isinstance(value, str) else _numeric(value)
+    if number is not None:
+        return f"{number:.6g}"
+    return None if value is None else _key(str(value))
+
+
+def _lower(row: Any) -> dict[str, Any]:
+    return {str(k).lower(): v for k, v in row.items()} if isinstance(row, dict) else {}
+
+
+def compare_rows(answer: list[dict[str, Any]], certified: list[dict[str, Any]], keys: list[str],
+                 tolerance_pct: float) -> list[str]:
+    """How an answer's rows differ from the certified result, as short phrases; empty when they agree.
+
+    Rows are matched on ``keys``. Every number in a column both sides have must
+    agree within ``tolerance_pct`` of the certified value; a row on one side only
+    is a difference too, so an answer that leaves something out disagrees. A
+    column only the certified result has is not compared, but an answer must
+    share at least one of its figures: one with none of them cannot agree.
+    """
+    def index(rows: list[dict[str, Any]]) -> dict[tuple[Any, ...], dict[str, Any]]:
+        return {tuple(_cell(r.get(k)) for k in keys): r for r in map(_lower, rows)}
+
+    mine, theirs = index(answer), index(certified)
+    out: list[str] = []
+    figures = {c for r in theirs.values() for c, v in r.items() if c not in keys and _numeric(v) is not None}
+    shown = {c for r in mine.values() for c in r}
+    if figures and not figures & shown:
+        out.append(f"it has none of the certified figures ({', '.join(sorted(figures))})")
+    for key, truth in theirs.items():
+        label = " / ".join(str(truth.get(k)) for k in keys)
+        given = mine.get(key)
+        if given is None:
+            out.append(f"it leaves out {label}")
+            continue
+        for column, value in truth.items():
+            expected = _numeric(value)
+            if column in keys or column not in given or expected is None:
+                continue
+            got = _numeric(given[column])
+            if got is None or abs(got - expected) > max(abs(expected) * tolerance_pct / 100, ABSOLUTE_SLACK) + 1e-9:
+                out.append(f"{column} for {label} is {given[column]}, certified {value}")
+    for key, row in mine.items():
+        if key not in theirs:
+            out.append(f"it lists {' / '.join(str(row.get(k)) for k in keys)}, which the certified metric does not")
+    return out
+
+
+def _answers_problems(name: str, answers: Any, fields: dict[str, Any]) -> list[str]:
+    where = f"{name}: evidence.answers"
+    metrics = answers.get("metrics") if isinstance(answers, dict) else None
+    if not isinstance(metrics, dict) or not metrics:
+        return [f"{where} needs 'metrics': for each certified metric a proposal may rest on, "
+                "the answer column that names the proposal's target and the field holding it."]
+    out: list[str] = []
+    for metric, link in metrics.items():
+        if not isinstance(link, dict) or not link:
+            out.append(f"{where}: '{metric}' must map answer columns to proposal fields, e.g. {{cmpgn_id: source_campaign}}.")
+            continue
+        for column, fname in link.items():
+            if not isinstance(fields.get(fname), dict) or fields[fname].get("optional"):
+                out.append(f"{where}: '{metric}' column '{column}' refers to '{fname}', which is not a declared required field.")
+    for key in ("within_hours", "tolerance_pct"):
+        if key in answers and (_number(answers[key]) is None or answers[key] < 0 or (key == "within_hours" and answers[key] == 0)):
+            out.append(f"{where}: '{key}' must be a positive number.")
+    return out
+
+
+def _env_problems(where: str, value: Any, required: bool) -> list[str]:
+    if value is None and not required:
+        return []
+    if not isinstance(value, str) or not value.strip():
+        return [f"{where} must be text."]
+    bad = [n for n in _ENV_REF.findall(value) if not n.startswith(ENV_PREFIX)]
+    return [f"{where} may only name variables starting with {ENV_PREFIX} (not {', '.join(bad)})."] if bad else []
+
+
+def _connector_problems(where: str, spec: Any) -> list[str]:
+    if not isinstance(spec, dict) or spec.get("connector") not in CONNECTORS:
+        return [f"{where} needs 'connector': one of {', '.join(CONNECTORS)}."]
+    out = _env_problems(f"{where} 'url'", spec.get("url"), True) + _env_problems(f"{where} 'secret'", spec.get("secret"), False)
+    url = str(spec.get("url") or "")
+    if not _ENV_REF.fullmatch(url.strip()) and not url.startswith(("https://", "http://")):
+        out.append(f"{where} 'url' must be an http(s) address or a ${{{ENV_PREFIX}...}} variable holding one.")
+    if "dry_run" in spec and not isinstance(spec["dry_run"], bool):
+        out.append(f"{where} 'dry_run' must be true or false.")
+    return out
+
+
+def _escalation_problems(name: str, spec: Any, fields: dict[str, Any]) -> list[str]:
+    where = f"{name}: escalation"
+    if not isinstance(spec, dict):
+        return [f"{where} must be a mapping."]
+    out: list[str] = []
+    hours = spec.get("expires_after_hours")
+    if hours is not None and (_number(hours) is None or hours <= 0):
+        out.append(f"{where}: 'expires_after_hours' must be a positive number.")
+    for i, rule in enumerate(spec.get("approvals") or []):
+        required = rule.get("required") if isinstance(rule, dict) else None
+        declared = fields.get(rule.get("field")) if isinstance(rule, dict) else None
+        if not isinstance(declared, dict) or declared.get("type") != "number" or declared.get("optional"):
+            out.append(f"{where}: approvals[{i}] needs 'field', a declared required number field.")
+        elif _number(rule.get("above")) is None:
+            out.append(f"{where}: approvals[{i}] needs a numeric 'above'.")
+        if isinstance(required, bool) or not isinstance(required, int) or not 2 <= required <= 5:
+            out.append(f"{where}: approvals[{i}] 'required' must be a whole number from 2 to 5.")
+    if "notify" in spec:
+        out += _connector_problems(f"{where}: notify", spec["notify"])
+    return out
+
+
+def resolve_env(text: str) -> str:
+    """``${AOA_ACTION_...}`` references in a connector setting, from the environment ("" when unset)."""
+    return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), "") if m.group(1).startswith(ENV_PREFIX) else "", text)
+
+
+def approvals_needed(spec: dict[str, Any], params: dict[str, Any]) -> tuple[int, list[str]]:
+    """How many different approvers an escalation needs, and which approval rules applied."""
+    needed, applied = 1, []
+    for i, rule in enumerate((spec.get("escalation") or {}).get("approvals") or []):
+        value = _number(params.get(rule["field"]))
+        if value is not None and value > float(rule["above"]):
+            needed = max(needed, int(rule["required"]))
+            applied.append(f"approvals[{i}]")
+    return needed, applied
 
 
 # --------------------------------------------------------------------------- #
@@ -424,8 +615,9 @@ def validate_action(name: str, spec: Any) -> list[str]:
                 out.append(f"{name}: field '{fname}' needs a positive whole 'max_length'.")
         if isinstance(fspec, dict) and "verify" in fspec:
             out.extend(_verify_problems(name, str(fname), fspec, fields))
-    if EVIDENCE_FIELD in fields:
-        out.append(f"{name}: '{EVIDENCE_FIELD}' is not a field; it is the evidence every proposal may carry.")
+    for reserved in RESERVED_FIELDS:
+        if reserved in fields:
+            out.append(f"{name}: '{reserved}' is not a field; it is the evidence every proposal may carry.")
 
     def numeric_field(fname: Any, where: str, required: bool = True) -> None:
         declared = fields.get(fname) if isinstance(fname, str) else None
@@ -478,10 +670,17 @@ def validate_action(name: str, spec: Any) -> list[str]:
     evidence = spec.get("evidence", {})
     if not isinstance(evidence, dict):
         out.append(f"{name}: 'evidence' must be a mapping.")
-    elif evidence.get("certified", True):
-        reads = evidence.get("reads")
-        if not isinstance(reads, list) or not reads or not all(isinstance(r, str) and r.strip() for r in reads):
-            out.append(f"{name}: 'evidence.reads' must list the tables (schema.table) the evidence has to read.")
+    else:
+        if evidence.get("certified", True):
+            reads = evidence.get("reads")
+            if not isinstance(reads, list) or not reads or not all(isinstance(r, str) and r.strip() for r in reads):
+                out.append(f"{name}: 'evidence.reads' must list the tables (schema.table) the evidence has to read.")
+        if "answers" in evidence:
+            out.extend(_answers_problems(name, evidence["answers"], fields))
+    if "escalation" in spec:
+        out.extend(_escalation_problems(name, spec["escalation"], fields))
+    if "execute" in spec:
+        out.extend(_connector_problems(f"{name}: execute", spec["execute"]))
 
     total = spec.get("daily_total")
     if total is not None:
@@ -562,6 +761,9 @@ def _standing(record: dict[str, Any], at: float) -> tuple[str, float, str] | Non
         if resolution.get("verdict") == "rejected":
             return CLOSED, epoch(resolution["ts"]), f"was rejected by {resolution.get('by')} at {resolution['ts']}"
         return OPEN, epoch(resolution["ts"]), f"was approved by {resolution.get('by')} at {resolution['ts']} and is waiting to be carried out"
+    if record.get("expires") and epoch(record["expires"]) <= at:
+        # Nobody ruled in time: it lapsed, and the same proposal is decided afresh.
+        return None
     return OPEN, epoch(record["ts"]), f"has been waiting for a human since {record['ts']}"
 
 
@@ -635,11 +837,27 @@ def _say(bound: dict[str, Any], default: str, **values: Any) -> str:
         return default
 
 
+# certify(metric name, certified sql) -> the metric's rows now, or AGREES (scenarios: no warehouse to ask).
+Certify = Callable[[str, str], Any]
+ANSWER_REASONS = ("The proposal cites no answer", "Answer ", "The answer for ")
+
+
+def answer_kind(reason: str) -> str | None:
+    """Which answers check a recorded reason came from (replay re-uses them as they were)."""
+    if reason.startswith("The answer for ") and "disagrees with the certified metric" in reason:
+        return "evidence compared"
+    if reason.startswith("Answer ") and " could not be compared " in reason:
+        return "evidence compared"
+    return "evidence answers" if reason.startswith(ANSWER_REASONS) else None
+
+
 class PolicyEngine:
-    def __init__(self, policy_dir: str, packs_dir: str | None = None, lookup: Lookup | None = None) -> None:
+    def __init__(self, policy_dir: str, packs_dir: str | None = None, lookup: Lookup | None = None,
+                 certify: Certify | None = None) -> None:
         self._dir = Path(policy_dir)
         self._guards = EvidenceGuards(packs_dir)
         self._lookup = lookup
+        self._certify = certify
         self._actions: dict[str, dict[str, Any]] = {}
         self._problems: dict[str, list[str]] = {}
         self._version = "none"
@@ -703,9 +921,13 @@ class PolicyEngine:
         return approves and not proposes
 
     # -- evaluation ---------------------------------------------------------
+    def metric(self, name: str) -> dict[str, Any] | None:
+        return self._guards.metric(name)
+
     def evaluate(
         self, identity: str, role: str, action: str, params: dict[str, Any], now: float | None = None,
         earlier: Iterable[dict[str, Any]] = (), keys: dict[str, str] | None = None,
+        answers: dict[str, dict[str, Any]] | None = None, answers_as_recorded: list[str] | None = None,
     ) -> Decision:
         """Decide one proposal.
 
@@ -713,7 +935,9 @@ class PolicyEngine:
         is what this identity has proposed before, as ledger records; without it
         a repeat cannot be recognised and nothing counts towards a daily limit.
         ``keys`` are fingerprints of this proposal's fields, compared with those
-        the earlier records carry.
+        the earlier records carry. ``answers`` are the answers the gateway gave
+        this identity, by id. A replay passes ``answers_as_recorded`` instead: the
+        reasons the original decision gave from its answers, which stand as they were.
         """
         earlier = list(earlier)
         with self._lock:
@@ -734,7 +958,7 @@ class PolicyEngine:
                 return deny(f"Role '{role}' may not propose '{action}'.")
 
             fields: dict[str, dict[str, Any]] = spec["fields"]
-            unknown = sorted(str(f) for f in params if f not in fields and f != EVIDENCE_FIELD)
+            unknown = sorted(str(f) for f in params if f not in fields and f not in RESERVED_FIELDS)
             if unknown:
                 shown = ", ".join(u[:40] for u in unknown[:5]) + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else "")
                 return deny(f"Undeclared field(s): {shown}. A proposal carries only the fields its action declares.")
@@ -744,6 +968,14 @@ class PolicyEngine:
             for fname, fspec in fields.items():
                 if params.get(fname) is not None and not _field_ok(fspec, params[fname]):
                     return deny(_field_rule(fname, fspec))
+            cited = params.get(ANSWERS_FIELD)
+            if cited is not None and not (
+                isinstance(cited, dict) and len(cited) <= MAX_CITED_ANSWERS
+                and all(isinstance(k, str) and 0 < len(k) <= 200 and isinstance(v, str) and 0 < len(v) <= 64
+                        for k, v in cited.items())
+            ):
+                return deny(f"{ANSWERS_FIELD} must map certified metric names to the answer ids the gateway "
+                            f"gave (at most {MAX_CITED_ANSWERS}).")
             for rule in spec.get("deny_if") or []:
                 if rule.get("differ"):
                     a, b = rule["differ"]
@@ -789,11 +1021,25 @@ class PolicyEngine:
                 tripped.append(f"verify {fname}")
 
             evidence = spec.get("evidence") or {}
-            if evidence.get("required", True) and params.get(EVIDENCE_FIELD) in (None, ""):
+            if answers_as_recorded is not None:
+                found, answered_sql = [(answer_kind(r) or "evidence answers", r) for r in answers_as_recorded], []
+            else:
+                found, answered_sql = self._answers(evidence.get("answers"), identity, params, at, answers or {})
+            for kind, reason in found:
+                reasons.append(reason)
+                tripped.append(kind)
+            # The evidence is what the agent attached plus the SQL of the answers it cites, as the gateway saw them.
+            attached = params.get(EVIDENCE_FIELD)
+            sql = attached
+            if answered_sql:
+                # Usually the agent attaches the very SQL its answer came from: check each query once.
+                parts = ([attached] if isinstance(attached, str) and attached.strip() else []) + answered_sql
+                sql = "\n;\n".join(dict.fromkeys(part.strip().rstrip(";").strip() for part in parts))
+            if evidence.get("required", True) and sql in (None, ""):
                 reasons.append("No evidence SQL was attached, so the diagnosis cannot be audited.")
                 tripped.append("evidence required")
             elif evidence.get("certified", True):
-                for kind, reason in self._guards.check(params.get(EVIDENCE_FIELD), evidence.get("reads") or []):
+                for kind, reason in self._guards.check(sql, evidence.get("reads") or []):
                     reasons.append(reason)
                     tripped.append(kind)
 
@@ -819,17 +1065,80 @@ class PolicyEngine:
                 ))
                 tripped.append("daily_count")
 
-            if reasons:
+            executor = "gateway" if spec.get("execute") else "agent"
+            if reasons or mode == "shadow":
+                needed, applied = approvals_needed(spec, params)
+                hours = (spec.get("escalation") or {}).get("expires_after_hours")
                 return Decision(
-                    ESCALATE, action, reasons, self._version,
-                    escalate_to=spec.get("escalate_to"), mode=mode, tripped=tripped,
+                    ESCALATE, action, reasons or [SHADOW_REASON], self._version,
+                    escalate_to=spec.get("escalate_to"), mode=mode, tripped=tripped + applied,
+                    would_have=ESCALATE if reasons else AUTO_EXECUTE, approvals_required=needed,
+                    expires=stamp(at + float(hours) * 3600) if hours else None, executed_by=executor,
                 )
-            if mode == "shadow":
-                return Decision(
-                    ESCALATE, action, [SHADOW_REASON], self._version,
-                    escalate_to=spec.get("escalate_to"), mode=mode, would_have=AUTO_EXECUTE,
-                )
-            return Decision(AUTO_EXECUTE, action, ["Within every autonomous bound."], self._version, mode=mode)
+            return Decision(AUTO_EXECUTE, action, ["Within every autonomous bound."], self._version, mode=mode,
+                            executed_by=executor)
+
+    def _answers(self, rule: Any, identity: str, params: dict[str, Any], at: float,
+                 seen: dict[str, dict[str, Any]]) -> tuple[list[tuple[str, str]], list[str]]:
+        """Problems with the answers a proposal rests on, as (kind, reason), and their SQL."""
+        if not rule:
+            return [], []
+        metrics: dict[str, dict[str, str]] = rule["metrics"]
+        hours = float(rule.get("within_hours", 24))
+        tolerance = float(rule.get("tolerance_pct", 1))
+        cited = {m: str(a) for m, a in (params.get(ANSWERS_FIELD) or {}).items() if m in metrics}
+        if not cited:
+            named = " or ".join(metrics)
+            return [("evidence answers", f"The proposal cites no answer to a certified metric ({named}), "
+                                         "so the figures it rests on cannot be checked.")], []
+        found: list[tuple[str, str]] = []
+        sql: list[str] = []
+        for metric, answer_id in cited.items():
+            short = answer_id[:8]
+            answer = seen.get(answer_id)
+            if answer is None or str(answer.get("identity", "")).lower() != identity.lower():
+                found.append(("evidence answers", f"Answer {short} cited for {metric} was not given to this agent by the gateway."))
+                continue
+            age = at - epoch(answer["ts"])
+            if age < 0 or age > hours * 3600:
+                found.append(("evidence answers", f"Answer {short} for {metric} is from {answer['ts']}; "
+                                                  f"an answer a proposal rests on must be under {hours:g} hours old."))
+                continue
+            if answer.get("truncated"):
+                found.append(("evidence answers", f"Answer {short} for {metric} was too large to keep, so it cannot be checked."))
+                continue
+            if answer.get("sql"):
+                sql.append(str(answer["sql"]))
+            rows = [_lower(r) for r in answer.get("rows") or []]
+            link = metrics[metric]
+            target = {str(c).lower(): params.get(f) for c, f in link.items()}
+            if not any(all(_cell(r.get(c)) == _cell(v) for c, v in target.items()) for r in rows):
+                where = ", ".join(f"{c} {v}" for c, v in target.items())
+                found.append(("evidence answers", f"The answer for {metric} (answer {short}) has no row for {where}, "
+                                                  "so the proposal does not rest on it."))
+                continue
+            problem = self._compare(metric, short, rows, list(target), tolerance)
+            if problem:
+                found.append(("evidence compared", problem))
+        return found, sql
+
+    def _compare(self, metric: str, short: str, rows: list[dict[str, Any]], keys: list[str], tolerance: float) -> str | None:
+        definition = self._guards.metric(metric)
+        if definition is None:
+            return f"Answer {short} could not be compared with {metric}: no pack in semantic-packs defines it."
+        if self._certify is None:
+            return f"Answer {short} could not be compared with {metric}: the gateway has no warehouse connection."
+        try:
+            truth = self._certify(metric, str(definition["sql"]))
+        except Exception as exc:  # noqa: BLE001 - an unreachable warehouse is a reason to ask a human
+            return f"Answer {short} could not be compared with {metric} ({type(exc).__name__})."
+        if truth is AGREES:
+            return None
+        differences = compare_rows(rows, list(truth or []), keys, tolerance)
+        if not differences:
+            return None
+        shown = "; ".join(differences[:3]) + (f"; and {len(differences) - 3} more" if len(differences) > 3 else "")
+        return f"The answer for {metric} (answer {short}) disagrees with the certified metric: {shown}."
 
     def _verify(self, spec: dict[str, Any], params: dict[str, Any]) -> list[tuple[str, str]]:
         """Fields whose proposed value the warehouse does not confirm: (field, reason)."""
@@ -921,6 +1230,13 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
     own proposal; ``repeat`` proposes the scenario itself that many times; and
     ``after_hours`` makes the last proposal that much later.
 
+    An action whose evidence rests on answers declares the answers the gateway
+    gave the agent in ``example_answers`` (by id: ``rows``, ``sql`` and optionally
+    ``age_hours`` or ``identity``). A scenario may change them (``answers``) and
+    say what a metric's certified SQL returns (``certified``; otherwise it
+    agrees with the answer). ``expect_approvals`` checks how many approvers an
+    escalation needs.
+
     Returns one dict per check: {action, name, ok, detail}.
     """
     probe = PolicyEngine(policy_dir, packs_dir)
@@ -930,12 +1246,37 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
         # What the warehouse holds in this scenario: by default whatever was proposed.
         return lambda field, sql, args: says.get(field, AGREES)
 
+    def certified(says: dict[str, Any]) -> Certify:
+        # What each metric's certified SQL returns in this scenario: by default what the answer said.
+        return lambda metric, sql: says.get(metric, AGREES)
+
+    def given(declared: Any, changed: Any, who: str, when: float) -> dict[str, dict[str, Any]]:
+        # The answers the agent was given just before proposing at ``when`` (it asks, then proposes).
+        out: dict[str, dict[str, Any]] = {}
+        for answer_id, answer in {**(declared if isinstance(declared, dict) else {}),
+                                  **(changed if isinstance(changed, dict) else {})}.items():
+            base = (declared or {}).get(answer_id) if isinstance(declared, dict) else None
+            merged = {**(base or {}), **(answer or {})}
+            out[str(answer_id)] = {
+                "answer_id": str(answer_id), "identity": merged.get("identity", who),
+                "ts": stamp(when - float(merged.get("age_hours", 0)) * 3600),
+                "sql": merged.get("sql", ""), "rows": merged.get("rows") or [], "truncated": bool(merged.get("truncated")),
+            }
+        return out
+
     described = probe.describe()
     for action, problems in described["problems"].items():
         results.extend({"action": action, "name": "policy is well formed", "ok": False, "detail": p} for p in problems)
 
     for action, spec in described["actions"].items():
         if action in described["problems"]:
+            continue
+        rule = (spec.get("evidence") or {}).get("answers") or {}
+        undefined = [m for m in rule.get("metrics") or {} if packs_dir and probe.metric(m) is None]
+        if undefined:
+            results.extend({"action": action, "name": "policy is well formed", "ok": False,
+                            "detail": f"evidence.answers names '{m}', which no pack in semantic-packs defines."}
+                           for m in undefined)
             continue
         example = spec.get("example")
         if not isinstance(example, dict):
@@ -949,15 +1290,16 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
         tripped: set[str] = set()
         for case in cases:
             # A fresh record per scenario (daily totals start at zero), and the warehouse it describes.
-            engine = PolicyEngine(policy_dir, packs_dir, warehouse(case.get("warehouse") or {}))
+            engine = PolicyEngine(policy_dir, packs_dir, warehouse(case.get("warehouse") or {}),
+                                  certified(case.get("certified") or {}))
             params = {**example, **(case.get("change") or {})}
             for gone in case.get("remove") or []:
                 params.pop(gone, None)
             who, as_role = "scenario@example.com", str(case.get("role", role))
             earlier: list[dict[str, Any]] = []
-
             def propose(proposal: dict[str, Any], when: float) -> Decision:
-                made = engine.evaluate(who, as_role, action, proposal, when, earlier)
+                answers = given(spec.get("example_answers"), case.get("answers"), who, when)
+                made = engine.evaluate(who, as_role, action, proposal, when, earlier, answers=answers)
                 # Remembered as if enforcing, so the mode never changes what a scenario proves.
                 earlier.append({"decision_id": made.decision_id, "ts": stamp(when), "proposed_by": who,
                                 "action": action, "params": proposal, "decision": made.would_have})
@@ -974,6 +1316,10 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
             verdict, expect = decision.would_have, str(case.get("expect"))
             fragment = str(case.get("reason") or "")
             ok = verdict == expect and (not fragment or any(fragment in r for r in decision.reasons))
+            wanted = case.get("expect_approvals")
+            if wanted is not None and decision.approvals_required != wanted:
+                ok = False
+                fragment = (fragment + " " if fragment else "") + f"(needing {wanted} approvers, not {decision.approvals_required})"
             seen.add(verdict)
             tripped.update(decision.tripped)
             shadowed = decision.mode == "shadow" and verdict == AUTO_EXECUTE
@@ -998,6 +1344,8 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
         evidence = spec.get("evidence") or {}
         declared += ["evidence required"] * bool(evidence.get("required", True))
         declared += ["evidence reads"] * bool(evidence.get("certified", True))
+        declared += ["evidence answers", "evidence compared"] * bool(evidence.get("answers"))
+        declared += [f"approvals[{i}]" for i, _ in enumerate((spec.get("escalation") or {}).get("approvals") or [])]
         for bound in declared:
             if bound not in tripped:
                 results.append({"action": action, "name": f"coverage: {bound}", "ok": False,

@@ -113,25 +113,27 @@ sequenceDiagram
   participant H as Human approver
   A->>G: question (as the agent's own identity)
   G->>O: forwarded if identity + budget pass
-  O-->>A: answer, SQL, rows (PII masked)
-  A->>G: POST /policy/evaluate {action, params, evidence_sql}
-  Note over G: declared limits from policies/*.yaml<br/>evidence SQL checked against pack guards<br/>proposal written to the ledger
+  O-->>G: answer, SQL, rows
+  Note over G: answer kept in the ledger (PII masked)
+  G-->>A: answer + x-aoa-answer-id
+  A->>G: POST /policy/evaluate {action, params, evidence_answers}
+  Note over G: declared limits from policies/*.yaml<br/>cited answers compared with certified SQL<br/>their SQL checked against pack guards<br/>proposal written to the ledger
   alt inside every limit, mode enforce
     G-->>A: AUTO_EXECUTE (decision id, policy hash)
-    A->>A: carry out action (simulated here)
-    A->>G: POST /decisions/{id}/outcome
+    A->>G: POST /decisions/{id}/execute (if the policy names a connector)
+    G->>G: webhook, once; outcome recorded
   else outside a limit, or mode shadow
-    G-->>A: ESCALATE (reasons, approver group)
-    H->>G: POST /decisions/{id}/resolve (approve / reject)
+    G-->>A: ESCALATE (reasons, approver group, expiry)
+    G-)H: notice (if the policy names one)
+    H->>G: POST /decisions/{id}/resolve (approve / reject; two people above a threshold)
     A->>G: GET /decisions?status=approved
-    A->>A: carry out approved actions
-    A->>G: POST /decisions/{id}/outcome
+    A->>G: carry out approved actions (as above, or itself, then POST /decisions/{id}/outcome)
   else not permitted
     G-->>A: DENY
   end
 ```
 
-The ledger's rules: only a holder of one of the action's `approver_roles` may rule; nobody rules on their own proposal; a decision is ruled on once; only the proposer reports an outcome, and only for a decision that was auto-executed or approved. A caller can read its own proposals and those it may approve.
+The ledger's rules: only a holder of one of the action's `approver_roles` may rule; nobody rules on their own proposal; a decision is ruled on once, except that above a declared threshold it needs approvals from two (or more) different people, and one rejection closes it; an escalation nobody rules on before its `expires_after_hours` lapses, cannot then be approved, and the next proposal of it is decided afresh; only the proposer reports an outcome, and only for a decision that was auto-executed or approved. When the action's policy names a connector (`execute:`), the gateway carries it out instead: it records the dispatch, calls the connector once, and records the outcome itself ([PRODUCTION.md](PRODUCTION.md), section 7). A caller can read its own proposals and those it may approve.
 
 ### The decision layer
 
@@ -146,6 +148,8 @@ Three files describe a workflow, and three verifiers keep them honest. None of t
 The policy engine has no per-action code. An action is declared in YAML and evaluated in a fixed order: unknown action, malformed policy, role, undeclared fields, missing fields, field shape, `deny_if`, repeat of an earlier decision, limits, evidence, daily caps, then shadow mode. A string field may not carry control or invisible characters (a zero-width space makes two targets look alike to a person), and target fields are compared after Unicode normalisation and case folding, so `cmp-1005` is `CMP-1005`. A proposal the engine cannot decide is refused with `500 policy_error` and audited; nothing is authorised. A boolean a limit tests that the proposal leaves out is not taken as `false`: it cannot be shown to be inside the limit, so the proposal escalates. An action defined in two policy files is malformed, so neither definition applies.
 
 Some figures in a proposal are facts the agent reports about the world, such as a campaign's budget cap, and a limit that divides by one is only as good as the figure. A field declared with `verify` is read again by the gateway: `verify.sql` runs as the warehouse's read-only role, in a read-only transaction with a five-second timeout, and a proposal whose figure differs by more than `tolerance_pct` (or that the warehouse cannot confirm) escalates. The campaign budget shift verifies `source_budget_usd` this way. The gateway passes the engine what the same identity proposed before, read from the ledger, so a repeat is recognised after a restart too. A malformed policy is answered with `DENY`, never ignored.
+
+**Answers the gateway saw.** The gateway keeps the result of every answer that passes through it (`POST /api/chat/completions`: the SQL and the rows, after redaction) in the ledger, and returns its id in the `x-aoa-answer-id` header; `POST /certified {metric}` runs a pack metric's certified SQL as the read-only role and keeps that the same way. An action may declare `evidence.answers`: the certified metrics its decision rests on, and which answer column matches which proposal field. A proposal then cites the answers it rests on (`evidence_answers: {metric: answer id}`), and the engine escalates unless each cited answer is this agent's own, recent (`within_hours`), complete, has a row for the proposal's target, and agrees with the certified metric run now, row for row, within `tolerance_pct`. The cited answers' SQL is what the guards and `evidence.reads` are checked on. So the numbers an action rests on are ones the gateway saw come back, not ones the agent typed, and a model that redefined a window or a grain is caught by its result, not its wording.
 
 `mode: shadow` computes the normal decision, returns `ESCALATE` instead of `AUTO_EXECUTE`, and records what it would have returned. `tools/autonomy.py` reads the ledger to report, per action, what ran unattended and how approvers ruled, and can re-decide the recorded proposals under a candidate policy directory without touching the live one. [WORKFLOWS.md](WORKFLOWS.md) is the guide to using all of this.
 
@@ -188,14 +192,14 @@ The warehouse is generated to make the wrong queries tempting: spend and convers
 
 ### Known limits of the current build
 
-- Budget counters are in memory, in each gateway process. They reset on restart and are not shared between replicas. Daily policy totals are computed from the decision ledger, so they survive a restart and, with the Postgres ledger, are shared.
+- With the file ledger, budget counters are in the gateway's memory and reset on restart; with the Postgres ledger they are kept in the database and shared by every gateway. Daily policy totals are computed from the decision ledger, so they survive a restart and, with the Postgres ledger, are shared.
 - Budgets count calls, not tokens or warehouse cost. The model gate counts tokens per model, but upstream sends no caller identity with its model calls, so they cannot be charged to the question or the identity that caused them.
 - Redaction covers e-mail addresses only, by pattern. Names and other identifiers pass through.
 - The registry's role vocabulary (`marketing_agent`, `people_ops_approver`, `interactive` and so on) is the gateway's own; upstream has only `admin` and `viewer`. Approvers named in a contract may rule with an API token or by signing in; the mapping is by e-mail address, not by identity-provider group.
 - The decision ledger is a file read by one gateway process, or, with `AOA_LEDGER_STORE=postgres`, a database that several gateways share and can only append to. Every decision takes one global lock in that database.
-- Action execution is simulated. Approvals are made from the command line, or by a client holding a signed-in approver's session; there is no approval UI.
+- One kind of connector exists, a signed webhook, and the worked example's actions are dry runs; no real system of record has been connected. Approvals are made from the command line, or by a client holding a signed-in approver's session; there is no approval UI.
 - A repeated proposal is recognised per agent identity, by comparing the declared target fields after normalisation. Two different spellings of one thing that normalisation does not join (`CMP-1005` and `CMP1005`) are still two targets.
-- The evidence check reads the SQL, not its result, and the evidence SQL is supplied by the agent. It catches a dropped or diluted certified filter and evidence that does not read the decision's tables, not a reworded time window or SQL that was not the source of the numbers.
+- For an action that declares `evidence.answers`, the figures are compared with the certified result, from answers the gateway kept. Only the columns the metric returns are compared: a proposal field that no answer column backs (an amount the agent computed from the answer, for example) is still the agent's. For an action without `evidence.answers`, the evidence check reads the SQL, not its result, and the SQL is supplied by the agent.
 
 ## Part 2: Taking the pattern to an enterprise stack
 

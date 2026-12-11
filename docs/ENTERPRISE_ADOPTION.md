@@ -137,7 +137,7 @@ In the pilot every query runs as one service principal, so every user sees what 
 2. **Run queries as the signed-in person.** Upstream's Databricks connection has an option, "Authenticate as signed-in user". With it on, the user's SSO token is exchanged for a short-lived Databricks token, and the query runs with that person's own Unity Catalog grants, row filters and column masks. This needs a federation policy in the Databricks account that trusts your identity provider. If the exchange fails, the request is refused; it does not fall back to the shared credential. **In upstream.** At the pinned commit, Databricks is the only connector with this option.
 3. **Decide how unattended agents get access.** An agent authenticates with an API token and has no SSO token to exchange. Once any connection uses per-person access, upstream's code refuses every question that arrives without one. So an agent needs either a token from your identity provider for its own service identity, or a separate Auto Ontology deployment whose connection runs as a service principal with exactly the Unity Catalog grants that agent is entitled to. Neither has been tried. **To build and test.**
 4. **Carry the sign-in through the gateway.** The gateway verifies the caller against upstream today. Whether it passes through everything per-person access needs has not been tested. **To build and test.**
-5. **Move gateway state out of memory.** Daily policy totals are computed from the decision ledger, which can be kept in Postgres and shared by several gateways (`AOA_LEDGER_STORE=postgres`). **Verified here** with two gateways. Call budgets are still kept in each gateway's memory (R6 in [GAPS.md](GAPS.md)). **To build.**
+5. **Move gateway state out of memory.** Daily policy totals are computed from the decision ledger, which can be kept in Postgres and shared by several gateways (`AOA_LEDGER_STORE=postgres`). **Verified here** with two gateways. With that store, call budgets are kept in the database too, so they are shared: **verified here** in the test suite, not yet run live (R6 in [GAPS.md](GAPS.md)).
 
 **Done when** two users with different Unity Catalog grants ask the same question and each sees only their own rows, and the audit log shows who asked.
 
@@ -200,20 +200,20 @@ Ordered by when the plan above needs it.
 | 2 | `verify` lookups and drift checks beyond PostgreSQL. (Drift checks for data that moves, a fixture copy, `-Live` and `verify_ontology.ps1`, and registration from `sources.yaml` are **verified here** with PostgreSQL) | Phase 1 | R13 |
 | 3 | Test of pattern A: a pack entry that calls a metric view or semantic view | Phase 1 | R4 |
 | 4 | Pack generation from an Ossie file | Phase 1, pattern C | R4 |
-| 5 | Guards for time windows and grain, not only required filters | Phase 1 | R1 |
+| 5 | Guards for time windows, grain and aggregate `FILTER` clauses, not only required filters. (Comparing an answer an action cites with the certified result is **verified here**: in tests and scenarios, and live with answers that agreed) | Phase 1 | R1 |
 | 6 | Per-person access through the gateway; a separate path for agents | Phase 2 | R2 |
-| 7 | Shared store for call budgets (daily totals and the ledger are shared, **verified here**) | Phase 2 | R6 |
+| 7 | Shared call budgets under load (daily totals, the ledger and call budgets are shared in Postgres, **verified here**; budgets in tests only) | Phase 2 | R6 |
 | 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |
-| 9 | Approval tool connected to the gateway's decision ledger (signed-in approvers are accepted, **verified here** in tests); identity-provider groups as approver roles; real action connectors | Phase 3 | R9, R9c |
+| 9 | Approval tool connected to the gateway's decision ledger (signed-in approvers, expiry and a second approver are **verified here** in tests; a notice to a webhook is **verified here** against a test receiver); reminders; identity-provider groups as approver roles; a real system of record behind the action connector (a signed webhook with a dry run is **verified here** against a test receiver) | Phase 3 | R9, R9c |
 | 10 | Token budgets per caller (needs upstream to pass the caller with its model calls) and warehouse-spend accounting; dashboards and a real tracing backend (export is **verified here** against a collector, on a test cluster and on Compose; token counts are **verified here** with a real key); end-to-end tests with a model key; the Kubernetes chart on a production-like cluster with a real model key (it is **verified here** on a test cluster) | Phase 4 | R5, R10, R12, R14 |
 
-Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number, and its [roadmap](GAPS.md#5-roadmap) for the order in which this project means to build them: items 5 and 9, with the shared call budgets of item 7, are its proposed phase 5; items 1 to 4, 6, 8 and 10 belong to phase 6.
+Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number, and its [roadmap](GAPS.md#5-roadmap) for the order in which this project means to build them: phase 5 built part of items 5, 7 and 9 (what is labelled **verified here** in them), and what remains of them is open; items 1 to 4, 6, 8 and 10 belong to the proposed phase 6.
 
 ## Risks to settle before starting
 
 - **This is a proof of concept.** It has run on one machine, and on one single-node test cluster. Treat the plan above as a route, not a guarantee.
 - **Data reaches the model endpoint.** Column names and sampled values during compilation, and question text and query results during answering. Choose the endpoint first.
-- **Answers are generated and vary between runs.** The same question has occasionally returned no SQL, and a reworded time window is not caught by the guards (R1). Keep a human in the loop for anything that matters until your own measurements say otherwise.
+- **Answers are generated and vary between runs.** The same question has occasionally returned no SQL, and a reworded time window is not caught by the guards (R1); for an action that declares `evidence.answers` the gateway compares the answer's figures with the certified result instead. Keep a human in the loop for anything that matters until your own measurements say otherwise.
 - **Upstream moves quickly.** This project pins one commit and never edits upstream's code. Budget time to move the pin and re-run the checks.
 - **Definitions in two places drift.** Choose pattern A, B or C per domain before writing the first pack.
 

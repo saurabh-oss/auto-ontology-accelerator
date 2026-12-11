@@ -88,9 +88,10 @@ sequenceDiagram
   participant H as Human approver
   A->>G: question, as the agent's own identity
   G->>O: forwarded if identity and budget pass
-  O-->>A: answer, SQL, rows
-  A->>G: POST /policy/evaluate {action, params, evidence_sql}
-  Note over G: a repeat is answered with the earlier decision<br/>limits from policies/*.yaml<br/>evidence checked against pack guards<br/>proposal recorded in the ledger
+  O-->>G: answer, SQL, rows
+  G-->>A: the same, and its id (x-aoa-answer-id), kept in the ledger
+  A->>G: POST /policy/evaluate {action, params, evidence_answers}
+  Note over G: a repeat is answered with the earlier decision<br/>limits from policies/*.yaml<br/>cited answers compared with certified SQL<br/>their SQL checked against pack guards<br/>proposal recorded in the ledger
   alt inside every limit, mode enforce
     G-->>A: AUTO_EXECUTE
     A->>A: carry out the action
@@ -172,8 +173,11 @@ onboarding_queue_escalation:
 | `daily_total`, `daily_count` | A cap on the sum of one field, or on the number of actions, that one agent may run unattended in a UTC day. |
 | `duplicate` | `same`: the fields that identify the target, so the gateway can tell that two proposals are the same action on the same thing. `within_hours`: how long after it was carried out or rejected a repeat is refused. Name ids and codes, not free text. Values are compared after Unicode normalisation and case folding. |
 | `evidence` | `required`: the proposal must carry `evidence_sql`. `certified`: that SQL must parse as read-only queries, and every query that reads a pack's guarded table must apply that guard's filters as `AND` conditions. `reads`: the tables (`schema.table`) the evidence must read, because the decision rests on them; required when `certified` is on. |
-| `example` | A proposal that must be auto-executed. |
-| `scenarios` | Changes to the example (`change`, `remove`, `role`), what the warehouse holds for a verified field (`warehouse`; by default it agrees), and the decision each must get (`expect`, and optionally a `reason` fragment). A scenario may propose more than once: `before` lists changes proposed first, `repeat` proposes the scenario itself several times, and `after_hours` makes the last proposal that much later. |
+| `evidence.answers` | Optional. `metrics`: the certified pack metrics the decision may rest on, each mapping an answer column to the proposal field holding the target (`Inefficient Spend Ramp: {cmpgn_id: source_campaign}`). The proposal must then cite at least one in `evidence_answers: {metric: answer id}`, and each cited answer must be this agent's, newer than `within_hours` (default 24), have a row for the target, and agree with the metric's certified SQL run now within `tolerance_pct` (default 1): same rows, same figures in the columns both have, at least one figure shared. Otherwise the proposal escalates, naming the figures that differ. The cited answers' SQL joins `evidence_sql` for the guards and `reads`. |
+| `escalation` | Optional. `expires_after_hours`: an escalation not ruled on by then lapses and the next proposal is decided afresh. `approvals`: `[{field, above, required}]`, two to five different approvers when the field is above the threshold. `notify`: a connector told of each new escalation. |
+| `execute` | Optional. A connector (`connector: webhook`, `url`, `secret`, `dry_run`, default `true`) through which the gateway carries out an executable decision, once, and records the outcome itself; the agent then calls `POST /decisions/{id}/execute` instead of acting. Settings come from `${AOA_ACTION_...}` variables only ([PRODUCTION.md](PRODUCTION.md), section 7). |
+| `example` | A proposal that must be auto-executed. With `evidence.answers`, `example_answers` gives the rows of each answer the example cites. |
+| `scenarios` | Changes to the example (`change`, `remove`, `role`), what the warehouse holds for a verified field (`warehouse`; by default it agrees), answers that differ from the example's (`answers`, by answer id: `rows`, `sql`, `identity`, `age_hours`) or a certified result that does (`certified`), the number of approvers expected (`expect_approvals`), and the decision each must get (`expect`, and optionally a `reason` fragment). A scenario may propose more than once: `before` lists changes proposed first, `repeat` proposes the scenario itself several times, and `after_hours` makes the last proposal that much later. |
 
 `scripts\verify_policies.ps1` runs every example and scenario through the gateway's own engine. It fails if an action has no escalated scenario, no denied scenario, no `duplicate` rule, or a limit that no scenario trips. A threshold nothing exercises is a threshold nobody has seen work.
 
@@ -268,10 +272,12 @@ Your agent does not have to use this runtime, or Python. The contract with the g
 
 | Call | Who | Purpose |
 | --- | --- | --- |
-| `POST /policy/evaluate` `{action, params}` | agent | Get a decision. `params.evidence_sql` carries the SQL. The proposal is recorded. If it repeats an earlier one, the answer names it in `repeat_of`, and carry out nothing unless the decision is `AUTO_EXECUTE`. |
+| `POST /certified` `{metric}` | agent | Run a pack metric's certified SQL as the read-only role. Returns `{answer_id, sql, rows}`, kept like any answer. A question through `POST /api/chat/completions` returns its answer id in the `x-aoa-answer-id` header. |
+| `POST /policy/evaluate` `{action, params}` | agent | Get a decision. `params.evidence_sql` carries the SQL and `params.evidence_answers` the answers cited. The proposal is recorded. If it repeats an earlier one, the answer names it in `repeat_of`, and carry out nothing unless the decision is `AUTO_EXECUTE`. |
 | `GET /decisions?status=pending` | agent or approver | Own proposals, or those the caller may approve. Also `GET /decisions/{id}`. |
-| `POST /decisions/{id}/resolve` `{verdict, note}` | approver | `approve` or `reject` an escalation. |
-| `POST /decisions/{id}/outcome` `{status, detail}` | agent | Report `executed` or `failed`. |
+| `POST /decisions/{id}/resolve` `{verdict, note}` | approver | `approve` or `reject` an escalation. Where two approvals are required, the first leaves it `pending`; an expired one is refused. |
+| `POST /decisions/{id}/outcome` `{status, detail}` | agent | Report `executed` or `failed`, for an action without a connector. |
+| `POST /decisions/{id}/execute` | agent | For an action with a connector (`executed_by: gateway` on the decision): the gateway carries it out once and records the outcome. |
 | `GET /policy` | anyone verified | The actions the caller may propose (their fields) or approve (everything, limits included), and the policy version. Limits are not shown to proposers. |
 
 Every call goes through the same identity checks as a question: a verified credential and a matching declared identity.
@@ -296,7 +302,7 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 
 | In this repository | Replace with | State |
 | --- | --- | --- |
-| "Carry out" writes a line to `var/agent/executed_actions.jsonl` | A call to the system of record's own API, made only for a decision the ledger reports as `executable` | To build |
+| "Carry out" writes a line to `var/agent/executed_actions.jsonl`, or a dry-run webhook (the onboarding ticket) | An `execute:` connector pointed at your system of record, or a receiver in front of it that honours the idempotency key | The webhook connector is built and was run against a test receiver; no real system connected |
 | Approvers use `scripts\approve.ps1` | Your approval tool (chat, ticketing, a small web page) calling `/decisions/{id}/resolve` as the signed-in approver | The gateway accepts signed-in approvers (tested); the tool is to build |
 | Approver roles come from the contracts, by e-mail address | Groups from your identity provider mapped to approver roles | Needs upstream to report groups; it does not |
 | The ledger is a JSON-lines file read by one gateway process | `AOA_LEDGER_STORE=postgres`: a database several gateways share and can only append to; daily caps are computed from it | Built and run with two gateways; not the default here |
@@ -309,9 +315,9 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 
 ## Limits worth knowing
 
-- The evidence check reads the SQL, not its result. It confirms that the required filters apply to the guarded table's rows. It does not prove the SQL computes the certified metric: a reworded time window passes (GAPS, R1).
-- `evidence_sql` is supplied by the agent. An honest agent sends the SQL its answer came from. The check catches drift, not a dishonest agent.
+- The guard check reads the SQL, not its result, and is strict about form: a filter inside an aggregate's `FILTER (WHERE ...)` is not recognised, so an equivalent answer can escalate (seen live; GAPS, R1). The result is checked by `evidence.answers`, for the metrics an action lists.
+- Without `evidence.answers`, `evidence_sql` is supplied by the agent, and the check catches drift, not a dishonest agent. With it, the figures come from answers the gateway kept; a proposal field no answer column backs is still the agent's (GAPS, R9b).
 - Answers from a model vary between runs. The rehearsal uses certified SQL for that reason, so it tests the logic and the policy, not the model.
 - A repeat is recognised per agent identity and by comparing the declared target fields as text. A repeat of a waiting request keeps the first proposal's numbers (GAPS, R9d).
-- With the file ledger, one gateway process holds the record; use the Postgres ledger for more than one. Call budgets are per gateway either way.
-- Both worked actions are simulated. Nothing here has changed a real system.
+- With the file ledger, one gateway process holds the record and its call budgets; use the Postgres ledger for more than one, which shares both.
+- Neither worked action changes a real system: the shift is written to a file by the agent, and the ticket goes to a dry-run connector.

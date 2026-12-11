@@ -318,17 +318,38 @@ class BudgetLedger:
     """Sliding-window call budget per identity.
 
     Two meters: every tool call, and the expensive "question" calls that run the
-    full multi-step LLM agent upstream. In-memory: one gateway process, state
-    lost on restart. A multi-replica deployment needs a shared store.
+    full multi-step LLM agent upstream. In memory by default (one gateway
+    process, state lost on restart). With ``shared`` (the Postgres ledger's
+    database, see ``ledger_store.SharedBudgets``) every gateway counts the same
+    calls, and a restart forgets nothing. ``meter`` names this budget there.
     """
 
-    def __init__(self, window_s: int, max_calls: int, max_questions: int) -> None:
+    def __init__(self, window_s: int, max_calls: int, max_questions: int,
+                 shared: Any = None, meter: str = "calls") -> None:
         self.window_s = window_s
         self.max_calls = max_calls
         self.max_questions = max_questions
         self._calls: dict[str, deque[float]] = {}
         self._questions: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._shared = shared
+        self._meter = meter
+
+    def _check(self, calls_used: int, questions_used: int, calls: int, questions: int) -> None:
+        if questions_used + questions > self.max_questions:
+            raise GuardrailError(
+                429, "question_budget_exceeded",
+                f"Question budget exhausted: {self.max_questions} per {self.window_s}s for this identity.",
+            )
+        if calls_used + calls > self.max_calls:
+            raise GuardrailError(
+                429, "call_budget_exceeded",
+                f"Tool-call budget exhausted: {self.max_calls} per {self.window_s}s for this identity.",
+            )
+
+    def _unavailable(self, exc: Exception) -> GuardrailError:
+        logger.error("budget store: %s", exc)
+        return GuardrailError(503, "budget_unavailable", "The shared call budget cannot be read, so the call was refused.")
 
     def _trim(self, bucket: dict[str, deque[float]], identity: str, now: float) -> deque[float]:
         q = bucket.setdefault(identity, deque())
@@ -340,33 +361,43 @@ class BudgetLedger:
         """Record usage or raise if it would exceed the window's budget."""
         if calls <= 0:
             return
+        if self._shared is not None:
+            from ledger_store import StoreError
+
+            try:
+                self._shared.charge(self._meter, identity, calls, questions, self.window_s,
+                                    lambda c, q: self._check(c, q, calls, questions))
+            except StoreError as exc:
+                raise self._unavailable(exc) from exc
+            return
         now = time.time()
         with self._lock:
             c = self._trim(self._calls, identity, now)
             q = self._trim(self._questions, identity, now)
-            if len(q) + questions > self.max_questions:
-                raise GuardrailError(
-                    429, "question_budget_exceeded",
-                    f"Question budget exhausted: {self.max_questions} per {self.window_s}s for this identity.",
-                )
-            if len(c) + calls > self.max_calls:
-                raise GuardrailError(
-                    429, "call_budget_exceeded",
-                    f"Tool-call budget exhausted: {self.max_calls} per {self.window_s}s for this identity.",
-                )
+            self._check(len(c), len(q), calls, questions)
             c.extend([now] * calls)
             q.extend([now] * questions)
 
     def usage(self, identity: str) -> dict[str, int]:
-        now = time.time()
-        with self._lock:
-            return {
-                "window_seconds": self.window_s,
-                "tool_calls_used": len(self._trim(self._calls, identity, now)),
-                "tool_calls_max": self.max_calls,
-                "questions_used": len(self._trim(self._questions, identity, now)),
-                "questions_max": self.max_questions,
-            }
+        if self._shared is not None:
+            from ledger_store import StoreError
+
+            try:
+                calls, questions = self._shared.used(self._meter, identity, self.window_s)
+            except StoreError as exc:
+                raise self._unavailable(exc) from exc
+        else:
+            now = time.time()
+            with self._lock:
+                calls = len(self._trim(self._calls, identity, now))
+                questions = len(self._trim(self._questions, identity, now))
+        return {
+            "window_seconds": self.window_s,
+            "tool_calls_used": calls,
+            "tool_calls_max": self.max_calls,
+            "questions_used": questions,
+            "questions_max": self.max_questions,
+        }
 
 
 # --------------------------------------------------------------------------- #

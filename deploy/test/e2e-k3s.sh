@@ -194,6 +194,7 @@ expect_count 1 "campaign_budget_shift: \$29,117.01" "$marketing" "marketing: the
 escalation="$(printf '%s\n' "$marketing" | grep 'decision:  ESCALATE' | sed 's/.*(id \([^,]*\),.*/\1/')"
 onboarding="$(aoa agent onboarding_unblocker)"
 expect_count 4 'decision:  ESCALATE' "$onboarding" "onboarding (shadow mode): four escalations"
+ticket="$(printf '%s\n' "$onboarding" | grep 'decision:  ESCALATE' | head -n 1 | sed 's/.*(id \([^,]*\),.*/\1/')"
 
 step "A human ruling, then the approved action carried out"
 pending="$(aoa approve list)"
@@ -201,13 +202,17 @@ has "$pending" "${escalation:0:8}  campaign_budget_shift" || { printf '%s\n' "$p
 pass "the escalation waits in the approver's queue"
 ruled="$(aoa approve approve "$escalation" --note "e2e: approved by the test")"
 expect_count 1 "approved by" "$ruled" "the approver's ruling is recorded"
+ruled="$(aoa approve approve "$ticket" --note "e2e: approved by the test")"
+expect_count 1 "approved by" "$ruled" "an onboarding escalation is approved (its connector is a dry run)"
 
 step "Agents, second run: every repeat recognised"
 marketing="$(aoa agent marketing_budget_guard)"
 expect_count 1 '1 approved action(s) to carry out' "$marketing" "marketing: the approved shift is carried out"
 expect_count 2 'a repeat; nothing done' "$marketing" "marketing: both shifts recognised as repeats"
 onboarding="$(aoa agent onboarding_unblocker)"
-expect_count 4 'already in the decision ledger' "$onboarding" "onboarding: each escalation answered by the open request"
+expect_count 1 'executed by the gateway (dry run: would POST to' "$onboarding" "onboarding: the gateway carries out the approved ticket through its connector"
+expect_count 3 'already in the decision ledger' "$onboarding" "onboarding: each open escalation answered by its request"
+expect_count 1 'a repeat; nothing done' "$onboarding" "onboarding: the carried-out ticket recognised as a repeat"
 scorecard="$(aoa autonomy)"
 has "$scorecard" "campaign_budget_shift" || { printf '%s\n' "$scorecard"; fail "the scorecard does not list campaign_budget_shift"; }
 pass "the autonomy scorecard runs"

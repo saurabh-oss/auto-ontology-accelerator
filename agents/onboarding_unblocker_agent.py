@@ -33,6 +33,7 @@ QUESTIONS = {
         "overdue_tasks, new_hires_affected, oldest_days_overdue."
     ),
 }
+METRICS = {"backlog": "Onboarding Backlog by System"}
 REQUIRED_COLUMNS = {"backlog": {"sys_src_cd", "overdue_tasks", "new_hires_affected", "oldest_days_overdue"}}
 
 
@@ -65,6 +66,7 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
                       f"date, holding up {int(number(row['new_hires_affected']))} new hire(s); the oldest is "
                       f"{int(number(row['oldest_days_overdue']))} days late."),
         "evidence_sql": ev["backlog"].sql,
+        "evidence_answers": runtime.cite(ev, "backlog"),
     }) for row in rows if number(row["overdue_tasks"]) > 0]
 
 

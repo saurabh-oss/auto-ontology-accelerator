@@ -311,6 +311,12 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
       OTEL_RESOURCE_ATTRIBUTES: ${OTEL_RESOURCE_ATTRIBUTES:-}
+      # Where a policy's `execute:` and `escalation.notify:` connectors deliver.
+      # A policy may name only AOA_ACTION_* variables. Unset: a dry run is logged,
+      # anything else is refused with connector_not_configured.
+      AOA_ACTION_APPROVALS_URL: ${AOA_ACTION_APPROVALS_URL:-}
+      AOA_ACTION_TICKETS_URL: ${AOA_ACTION_TICKETS_URL:-}
+      AOA_ACTION_TICKETS_SECRET: ${AOA_ACTION_TICKETS_SECRET:-}
     volumes:
       - ${AOA_CONTENT_DIR:-../..}/policies:/policies:ro
       # Certified-rule guards for evidence SQL (the `guards:` sections).

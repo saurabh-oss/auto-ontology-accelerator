@@ -114,8 +114,8 @@ modelGate:
 # Gateway: identity, budgets, policy, decision ledger, audit
 # ---------------------------------------------------------------------------
 gateway:
-  # More than one replica shares the Postgres ledger. Call budgets are kept per
-  # replica (docs/GAPS.md R6), so each caller gets each budget once per replica.
+  # More than one replica shares the Postgres ledger, and with it the budgets on
+  # calls, questions and proposals. Only the cache of verified identities is per replica.
   replicas: 2
   service:
     type: ClusterIP
@@ -140,6 +140,13 @@ gateway:
   ledger:
     database: aoa_ledger
     user: aoa_ledger
+  # Where policies' connectors deliver (`execute:` and `escalation.notify:` in
+  # policies/*.yaml). Policies may read only AOA_ACTION_* variables; the worked
+  # example is a dry run and needs none of these.
+  actions:
+    env: {}                   # e.g. AOA_ACTION_TICKETS_URL: https://tickets.example/hooks/aoa
+    secretName: ""            # a Secret holding signing secrets ...
+    secretKeys: []            # ... e.g. [AOA_ACTION_TICKETS_SECRET]
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 512Mi}

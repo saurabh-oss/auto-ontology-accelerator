@@ -122,7 +122,11 @@ jobs:
               --set ingress.gateway.host=gw.example.com --set ingress.gateway.tlsSecretName=gw-tls
             render --set secrets.existingSecret=mine --set upstream.secret.create=false \
               --set observability.otlpEndpoint=http://otel-collector:4318 --set observability.headersSecret.name=otel
+            render --set gateway.actions.env.AOA_ACTION_TICKETS_URL=https://tickets.example/hook \
+              --set gateway.actions.secretName=actions --set "gateway.actions.secretKeys={AOA_ACTION_TICKETS_SECRET}"
             render --set networkPolicies.enabled=false --set demoData.enabled=false --set agents=null --set gateway.replicas=1
+            # A connector setting a policy may not read must stop the install.
+            ! helm template aoa $C $REQ --set gateway.actions.env.DB_PASSWORD=x > /dev/null 2>&1
             # A missing required value must stop the install.
             ! helm template aoa $C > /dev/null 2>&1'
 

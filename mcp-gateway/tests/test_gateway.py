@@ -153,6 +153,9 @@ class FakeUpstream:
 
     def __init__(self) -> None:
         self.forwarded: list[httpx.Request] = []
+        # The answer a question gets (None: an answer with no SQL), and what a webhook receiver says.
+        self.answer: dict | None = None
+        self.hook_status = 200
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -175,12 +178,17 @@ class FakeUpstream:
             return httpx.Response(200, json={"resource": "http://localhost:8080/mcp", "authorization_servers": [API + "/"]})
 
         self.forwarded.append(request)
+        if request.url.host == "hooks.example":
+            return httpx.Response(self.hook_status, json={"received": True})
         if path == "/mcp":
             return streamed(
                 b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"rows":[{"owner_email":"sarah.chen@meridian.example"}]}}\n\n',
                 "text/event-stream", **{"mcp-session-id": "sess-1"},
             )
         if path == "/api/chat/completions":
+            if self.answer is not None:
+                event = json.dumps({"type": "result", "answer": self.answer}).encode()
+                return streamed(b'data: {"type":"progress"}\n\ndata: ' + event + b"\n\ndata: [DONE]\n\n", "text/event-stream")
             return streamed(
                 b'data: {"type":"result","answer":{"response":"Contact jane.doe@northfield.example"}}\n\ndata: [DONE]\n\n',
                 "text/event-stream",
@@ -221,9 +229,11 @@ def gateway(tmp_path: Path):
         )
         lookup = overrides.pop("lookup", None)
         telemetry = overrides.pop("telemetry", None)
+        certify = overrides.pop("certify", None)
+        (packs / "metrics.yaml").write_text(overrides.pop("pack_metrics", ""), encoding="utf-8")
         values.update(overrides)
         upstream = FakeUpstream()
-        client = TestClient(create_app(Settings(**values), httpx.MockTransport(upstream), lookup, telemetry))
+        client = TestClient(create_app(Settings(**values), httpx.MockTransport(upstream), lookup, telemetry, certify))
         client.__enter__()
         return client, upstream, tmp_path / "audit.jsonl"
 
@@ -1241,3 +1251,321 @@ def test_upstream_sees_the_gateways_span_as_parent(gateway):
     sent = upstream.forwarded[-1].headers["traceparent"]
     outgoing = next(s for s in spans.get_finished_spans() if s.name == "upstream")
     assert sent == f"00-{TRACE_ID}-{outgoing.context.span_id:016x}-01"
+
+
+# -- answers compared with certified results ---------------------------------------
+RAMP_PACK = """
+metrics:
+  - name: Spend Ramp
+    sql: SELECT cmpgn_id, roas_prior FROM mktg_gold.fct_ad_spnd_dly
+"""
+POLICY_ANSWERS = POLICY.replace(
+    "    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv]}\n",
+    """    evidence:
+      required: true
+      certified: true
+      reads: [mktg_gold.fct_crm_conv]
+      answers:
+        metrics:
+          Spend Ramp: {cmpgn_id: source_campaign}
+    escalation:
+      expires_after_hours: 48
+      approvals:
+        - {field: shift_amount_usd, above: 20000, required: 2}
+""",
+)
+TRUE_RAMP = [{"cmpgn_id": "CMP-1005", "roas_prior": 4.05}, {"cmpgn_id": "CMP-1016", "roas_prior": 2.5}]
+
+
+def ramp_answer(rows: list[dict]) -> dict:
+    """An answer as upstream streams it: SQL, and rows as one JSON text per result set."""
+    return {"sql_code": CERTIFIED_EVIDENCE, "sql_response_from_db": [json.dumps(rows)]}
+
+
+def answered(client, upstream, rows: list[dict], headers: dict = AGENT) -> str:
+    upstream.answer = ramp_answer(rows)
+    response = client.post("/api/chat/completions", json={"question": "which campaigns ramped?"}, headers=headers)
+    assert response.status_code == 200
+    response.read()
+    return response.headers["x-aoa-answer-id"]
+
+
+def answers_gateway(gateway, certified_rows=TRUE_RAMP, **overrides):
+    seen: list[str] = []
+
+    def certify(metric: str, sql: str):
+        seen.append(metric)
+        return certified_rows
+
+    client, upstream, audit = gateway(policy_text=overrides.pop("policy_text", POLICY_ANSWERS), pack_metrics=RAMP_PACK,
+                                      certify=certify, **overrides)
+    return client, upstream, audit, seen
+
+
+def test_a_proposal_resting_on_an_answer_that_agrees_with_the_certified_metric_runs(gateway):
+    client, upstream, _, compared = answers_gateway(gateway)
+    answer = answered(client, upstream, [{"CMPGN_ID": "CMP-1005", "ROAS_PRIOR": 4.05}, {"cmpgn_id": "CMP-1016", "roas_prior": "2.5"}])
+    decision = client.post("/policy/evaluate", json=shift(evidence_answers={"Spend Ramp": answer}), headers=AGENT).json()
+    assert decision["decision"] == "AUTO_EXECUTE", decision["reasons"]
+    assert compared == ["Spend Ramp"]
+    # The citation is kept on record with the proposal.
+    record = client.get(f"/decisions/{decision['decision_id']}", headers=AGENT).json()
+    assert record["params"]["evidence_answers"] == {"Spend Ramp": answer}
+
+
+def test_an_answer_whose_figures_differ_from_the_certified_metric_goes_to_a_human(gateway):
+    client, upstream, _, _ = answers_gateway(gateway)
+    # The model redefined the prior period: another ROAS, and a campaign left out.
+    answer = answered(client, upstream, [{"cmpgn_id": "CMP-1005", "roas_prior": 2.26}])
+    decision = client.post("/policy/evaluate", json=shift(evidence_answers={"Spend Ramp": answer}), headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE"
+    reason = next(r for r in decision["reasons"] if "certified metric" in r)
+    assert "roas_prior for CMP-1005 is 2.26, certified 4.05" in reason and "it leaves out CMP-1016" in reason
+
+
+def test_a_proposal_must_rest_on_an_answer_the_gateway_gave_this_agent(gateway):
+    client, upstream, _, _ = answers_gateway(gateway)
+    theirs = answered(client, upstream, TRUE_RAMP, headers=OTHER_AGENT)
+    for target, cited, fragment in (
+        ("CMP-1001", {"Spend Ramp": theirs}, "was not given to this agent"),        # another agent's answer
+        ("CMP-1002", {"Spend Ramp": "0123456789abcdef"}, "was not given to this agent"),  # an answer nobody gave
+        ("CMP-1003", {}, "cites no answer to a certified metric"),
+        ("CMP-1004", {"Some Other Metric": theirs}, "cites no answer to a certified metric"),
+    ):
+        proposal = shift(target_campaign=target, evidence_answers=cited)
+        decision = client.post("/policy/evaluate", json=proposal, headers=AGENT).json()
+        assert decision["decision"] == "ESCALATE" and any(fragment in r for r in decision["reasons"]), (cited, decision)
+    malformed = client.post("/policy/evaluate", json=shift(evidence_answers=["not", "a", "mapping"]), headers=AGENT).json()
+    assert malformed["decision"] == "DENY" and "evidence_answers" in malformed["reasons"][0]
+
+
+def test_an_answer_without_a_row_for_the_target_does_not_support_the_proposal(gateway):
+    client, upstream, _, _ = answers_gateway(gateway)
+    answer = answered(client, upstream, TRUE_RAMP)
+    decision = client.post("/policy/evaluate", json=shift(source_campaign="CMP-1009", evidence_answers={"Spend Ramp": answer}),
+                           headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE"
+    assert any("has no row for cmpgn_id CMP-1009" in r for r in decision["reasons"])
+
+
+def test_the_answers_sql_is_checked_against_the_certified_filters_too(gateway):
+    client, upstream, _, _ = answers_gateway(gateway)
+    upstream.answer = {"sql_code": "SELECT cmpgn_id, SUM(attr_rev_usd) FROM mktg_gold.fct_crm_conv GROUP BY 1",
+                       "sql_response_from_db": [json.dumps(TRUE_RAMP)]}
+    response = client.post("/api/chat/completions", json={"question": "q"}, headers=AGENT)
+    response.read()
+    decision = client.post("/policy/evaluate", json=shift(evidence_answers={"Spend Ramp": response.headers["x-aoa-answer-id"]}),
+                           headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE" and any("CLOSED_WON" in r for r in decision["reasons"])
+    # The agent attaching the same SQL as evidence does not repeat the reason.
+    again = client.post("/policy/evaluate", json=shift(
+        target_campaign="CMP-2002", evidence_sql=upstream.answer["sql_code"] + ";",
+        evidence_answers={"Spend Ramp": response.headers["x-aoa-answer-id"]}), headers=AGENT).json()
+    assert sum("CLOSED_WON" in r for r in again["reasons"]) == 1
+
+
+def test_without_a_warehouse_an_answer_cannot_be_compared_so_a_human_decides(gateway):
+    client, upstream, _ = gateway(policy_text=POLICY_ANSWERS, pack_metrics=RAMP_PACK)
+    answer = answered(client, upstream, TRUE_RAMP)
+    decision = client.post("/policy/evaluate", json=shift(evidence_answers={"Spend Ramp": answer}), headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE"
+    assert any("no warehouse connection" in r for r in decision["reasons"])
+
+
+def test_answers_are_kept_redacted_as_the_agent_received_them(gateway, tmp_path):
+    client, upstream, _, _ = answers_gateway(gateway)
+    answered(client, upstream, [{"cmpgn_id": "CMP-1005", "roas_prior": 4.05, "owner": "sarah.chen@meridian.example"}])
+    ledger = (tmp_path / "decisions.jsonl").read_text()
+    assert '"event":"answered"' in ledger and "sarah.chen" not in ledger and "[redacted-email]" in ledger
+
+
+def test_the_certified_route_runs_a_pack_metric_and_keeps_it_as_an_answer(gateway):
+    client, _, audit, compared = answers_gateway(gateway)
+    got = client.post("/certified", json={"metric": "Spend Ramp"}, headers=AGENT)
+    assert got.status_code == 200
+    body = got.json()
+    assert body["rows"] == TRUE_RAMP and body["answer_id"] == got.headers["x-aoa-answer-id"]
+    decision = client.post("/policy/evaluate", json=shift(evidence_answers={"Spend Ramp": body["answer_id"]}), headers=AGENT).json()
+    assert decision["decision"] == "AUTO_EXECUTE", decision["reasons"]
+    assert client.post("/certified", json={"metric": "Nope"}, headers=AGENT).status_code == 404
+    assert client.post("/certified", json={"metric": "Spend Ramp"}).status_code == 401
+    assert '"metric":"Spend Ramp"' in audit.read_text()
+
+
+def test_the_certified_route_needs_a_warehouse(gateway):
+    client, _, _ = gateway(pack_metrics=RAMP_PACK)
+    refused = client.post("/certified", json={"metric": "Spend Ramp"}, headers=AGENT)
+    assert refused.status_code == 503 and refused.json()["error"] == "no_warehouse"
+
+
+def test_compare_rows_matches_on_keys_and_allows_rounding():
+    from policy import compare_rows
+
+    truth = [{"cmpgn_id": "CMP-1", "roas": 4.05, "spend": 1407.76}, {"cmpgn_id": "CMP-2", "roas": 1.0, "spend": 10.0}]
+    assert compare_rows([{"CMPGN_ID": "cmp-1 ", "roas": "4.0523", "spend": 1407.7612}, {"cmpgn_id": "CMP-2", "roas": 1, "spend": 10}],
+                        truth, ["cmpgn_id"], 1) == []
+    found = compare_rows([{"cmpgn_id": "CMP-1", "roas": 2.26, "spend": None}, {"cmpgn_id": "CMP-9", "roas": 1.0}], truth, ["cmpgn_id"], 1)
+    assert found == ["roas for CMP-1 is 2.26, certified 4.05", "spend for CMP-1 is None, certified 1407.76",
+                     "it leaves out CMP-2", "it lists CMP-9, which the certified metric does not"]
+    # Keys alone agree with nothing: an answer must carry at least one certified figure.
+    assert compare_rows([{"cmpgn_id": "CMP-1"}, {"cmpgn_id": "CMP-2"}], truth, ["cmpgn_id"], 1) == [
+        "it has none of the certified figures (roas, spend)"]
+
+
+# -- approvals: several approvers, expiry, notification -------------------------------
+def test_a_large_escalation_needs_two_different_approvers(gateway):
+    client, upstream, _, _ = answers_gateway(gateway)
+    answer = answered(client, upstream, TRUE_RAMP)
+    decision = client.post("/policy/evaluate", json=shift(shift_amount_usd=25000.0, evidence_answers={"Spend Ramp": answer}),
+                           headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE" and decision["approvals_required"] == 2 and decision["expires"]
+    url = f"/decisions/{decision['decision_id']}/resolve"
+    first = client.post(url, json={"verdict": "approve"}, headers=APPROVER).json()
+    assert first["status"] == "pending" and len(first["approvals"]) == 1 and not first["executable"]
+    again = client.post(url, json={"verdict": "approve"}, headers=APPROVER)
+    assert again.status_code == 409 and again.json()["error"] == "already_approved"
+    second = client.post(url, json={"verdict": "approve", "note": "agreed"}, headers=OLGA).json()
+    assert second["status"] == "approved" and second["executable"]
+    assert [a["by"].lower() for a in second["approvals"]] == ["ops.approver@example.com", "olga.ops@example.com"]
+
+
+def test_one_rejection_closes_an_escalation_that_needs_two_approvals(gateway):
+    client, upstream, _, _ = answers_gateway(gateway)
+    answer = answered(client, upstream, TRUE_RAMP)
+    decision = client.post("/policy/evaluate", json=shift(shift_amount_usd=25000.0, evidence_answers={"Spend Ramp": answer}),
+                           headers=AGENT).json()
+    url = f"/decisions/{decision['decision_id']}/resolve"
+    client.post(url, json={"verdict": "approve"}, headers=APPROVER)
+    assert client.post(url, json={"verdict": "reject"}, headers=OLGA).json()["status"] == "rejected"
+
+
+def test_an_escalation_nobody_rules_on_expires_and_is_then_decided_afresh(gateway):
+    import time as clock
+
+    client, _, _ = gateway(policy_text=POLICY.replace(
+        "    duplicate:\n", "    escalation: {expires_after_hours: 0.0003}\n    duplicate:\n", 1))
+    first = client.post("/policy/evaluate", json=shift(shift_amount_usd=9000.0), headers=AGENT).json()
+    assert first["decision"] == "ESCALATE" and first["expires"]
+    clock.sleep(2.2)
+    record = client.get(f"/decisions/{first['decision_id']}", headers=APPROVER).json()
+    assert record["status"] == "expired"
+    late = client.post(f"/decisions/{first['decision_id']}/resolve", json={"verdict": "approve"}, headers=APPROVER)
+    assert late.status_code == 409 and late.json()["error"] == "expired"
+    again = client.post("/policy/evaluate", json=shift(shift_amount_usd=9000.0), headers=AGENT).json()
+    assert again["decision"] == "ESCALATE" and again["decision_id"] != first["decision_id"] and not again["repeat_of"]
+
+
+def test_an_escalation_is_announced_to_the_approvers(gateway, monkeypatch):
+    monkeypatch.setenv("AOA_ACTION_APPROVALS_URL", "https://hooks.example/approvals")
+    client, upstream, audit = gateway(policy_text=POLICY.replace(
+        "    duplicate:\n",
+        "    escalation:\n      notify: {connector: webhook, url: '${AOA_ACTION_APPROVALS_URL}', dry_run: false}\n    duplicate:\n", 1))
+    decision = client.post("/policy/evaluate", json=shift(shift_amount_usd=9000.0), headers=AGENT).json()
+    sent = [r for r in upstream.forwarded if r.url.host == "hooks.example"]
+    assert len(sent) == 1 and sent[0].url.path == "/approvals"
+    body = json.loads(sent[0].content)
+    assert body["decision_id"] == decision["decision_id"] and f"approve {decision['decision_id'][:8]}" in body["text"]
+    assert "evidence_sql" not in body and '"decision":"notified"' in audit.read_text()
+    # A repeat of the same open escalation is not announced again.
+    client.post("/policy/evaluate", json=shift(shift_amount_usd=9000.0), headers=AGENT)
+    assert len([r for r in upstream.forwarded if r.url.host == "hooks.example"]) == 1
+
+
+# -- connectors: the gateway carries the action out --------------------------------
+def connector_policy(dry_run: bool) -> str:
+    return POLICY.replace("    duplicate:\n", (
+        "    execute:\n      connector: webhook\n      url: '${AOA_ACTION_TICKETS_URL}'\n"
+        f"      secret: '${{AOA_ACTION_TICKETS_SECRET}}'\n      dry_run: {str(dry_run).lower()}\n    duplicate:\n"), 1)
+
+
+def test_an_action_with_a_connector_is_carried_out_by_the_gateway_once(gateway, monkeypatch):
+    import hashlib
+    import hmac
+
+    monkeypatch.setenv("AOA_ACTION_TICKETS_URL", "https://hooks.example/tickets")
+    monkeypatch.setenv("AOA_ACTION_TICKETS_SECRET", "s3cret")
+    client, upstream, audit = gateway(policy_text=connector_policy(dry_run=False))
+    decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    assert decision["decision"] == "AUTO_EXECUTE" and decision["executed_by"] == "gateway"
+    url = f"/decisions/{decision['decision_id']}/execute"
+    assert client.post(url, json={}, headers=OTHER_AGENT).status_code == 403
+    done = client.post(url, json={}, headers=AGENT).json()
+    assert done["status"] == "executed" and done["outcome"]["detail"] == "HTTP 200 from hooks.example"
+    sent = [r for r in upstream.forwarded if r.url.host == "hooks.example"]
+    assert len(sent) == 1
+    request = sent[0]
+    assert request.headers["idempotency-key"] == decision["decision_id"]
+    expected = "sha256=" + hmac.new(b"s3cret", request.content, hashlib.sha256).hexdigest()
+    assert request.headers["x-aoa-signature"] == expected
+    body = json.loads(request.content)
+    assert body["params"]["target_campaign"] == "CMP-1001" and "evidence_sql" not in body["params"]
+    assert "s3cret" not in audit.read_text()
+    # Once: neither a second request nor the agent's own report changes it.
+    assert client.post(url, json={}, headers=AGENT).status_code == 409
+    reported = client.post(f"/decisions/{decision['decision_id']}/outcome", json={"status": "executed"}, headers=AGENT)
+    assert reported.status_code == 409
+    assert len([r for r in upstream.forwarded if r.url.host == "hooks.example"]) == 1
+
+
+def test_a_connector_that_is_refused_records_a_failure(gateway, monkeypatch):
+    monkeypatch.setenv("AOA_ACTION_TICKETS_URL", "https://hooks.example/tickets")
+    client, upstream, _ = gateway(policy_text=connector_policy(dry_run=False))
+    upstream.hook_status = 500
+    decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    done = client.post(f"/decisions/{decision['decision_id']}/execute", json={}, headers=AGENT).json()
+    assert done["status"] == "failed" and done["outcome"]["detail"] == "HTTP 500 from hooks.example"
+
+
+def test_a_dry_run_connector_records_what_it_would_send_and_sends_nothing(gateway, monkeypatch):
+    monkeypatch.setenv("AOA_ACTION_TICKETS_URL", "https://hooks.example/tickets")
+    client, upstream, _ = gateway(policy_text=connector_policy(dry_run=True))
+    decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    done = client.post(f"/decisions/{decision['decision_id']}/execute", json={}, headers=AGENT).json()
+    assert done["status"] == "executed" and done["outcome"]["detail"] == "dry run: would POST to hooks.example"
+    assert not [r for r in upstream.forwarded if r.url.host == "hooks.example"]
+
+
+def test_a_connector_without_an_address_is_refused_before_anything_is_dispatched(gateway, monkeypatch):
+    monkeypatch.delenv("AOA_ACTION_TICKETS_URL", raising=False)
+    client, _, _ = gateway(policy_text=connector_policy(dry_run=False))
+    decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    refused = client.post(f"/decisions/{decision['decision_id']}/execute", json={}, headers=AGENT)
+    assert refused.status_code == 503 and refused.json()["error"] == "connector_not_configured"
+    assert client.get(f"/decisions/{decision['decision_id']}", headers=AGENT).json()["executable"]
+
+
+def test_an_action_without_a_connector_is_carried_out_by_the_agent(gateway):
+    client, _, _ = gateway()
+    decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    assert decision["executed_by"] == "agent"
+    refused = client.post(f"/decisions/{decision['decision_id']}/execute", json={}, headers=AGENT)
+    assert refused.status_code == 409 and refused.json()["error"] == "agent_executes"
+
+
+@pytest.mark.parametrize("fragment, problem", [
+    ("    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv], answers: {metrics: {}}}\n",
+     "evidence.answers needs 'metrics'"),
+    ("    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv], answers: {metrics: {R: {cmpgn_id: nope}}}}\n",
+     "refers to 'nope'"),
+    ("    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv]}\n"
+     "    execute: {connector: webhook, url: '${AOA_DW_READER_PASSWORD}'}\n", "may only name variables starting with AOA_ACTION_"),
+    ("    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv]}\n"
+     "    execute: {connector: carrier-pigeon, url: 'https://x.example'}\n", "needs 'connector'"),
+    ("    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv]}\n"
+     "    escalation: {approvals: [{field: shift_amount_usd, above: 10, required: 1}]}\n", "'required' must be a whole number from 2 to 5"),
+    ("    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv]}\n"
+     "    escalation: {expires_after_hours: -1}\n", "'expires_after_hours' must be a positive number"),
+])
+def test_malformed_answers_escalation_or_connector_make_the_action_unusable(tmp_path, fragment, problem):
+    text = POLICY.replace("    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv]}\n", fragment)
+    engine = PolicyEngine(str(write_policy(tmp_path, text)))
+    assert any(problem in p for p in engine.problems().get("campaign_budget_shift", [])), engine.problems()
+
+
+def test_replay_keeps_what_the_answers_check_found(gateway, tmp_path):
+    client, upstream, _, _ = answers_gateway(gateway)
+    answer = answered(client, upstream, [{"cmpgn_id": "CMP-1005", "roas_prior": 2.26}])
+    client.post("/policy/evaluate", json=shift(evidence_answers={"Spend Ramp": answer}), headers=AGENT)
+    records = list(load(tmp_path / "decisions.jsonl").values())
+    replayed = replay(records, str(write_policy(tmp_path, POLICY_ANSWERS, "candidate")))
+    assert replayed["campaign_budget_shift"]["unchanged"] == 1

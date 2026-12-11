@@ -14,6 +14,7 @@ The status has not changed: this is a proof of concept. It runs on one machine w
 | `AOA_FIXTURE_DATABASE` | empty | A frozen copy of your warehouse that goldens and rehearsals are checked on (section 2) |
 | `AOA_LEDGER_STORE` | `file` | `postgres` keeps the decision ledger in a database that several gateways share (section 4) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty: no export | An OTLP/HTTP collector for the gateway's and model gate's traces and metrics (section 6) |
+| `AOA_ACTION_*` | empty | Where a policy's connectors deliver: an approved action, or a notice of an escalation (section 7) |
 
 ## 1. Keep your content apart from the code
 
@@ -127,7 +128,9 @@ By default the decision ledger is a file, `var/audit/decisions.jsonl`, that one 
 
 **Verified here:** in the test suite against a real Postgres (in CI as well): two ledgers share records, a write without the lock is shown to lose order, the account is refused every change but insert, the file is imported once, and a ledger reconnects after its connection is killed; two gateways on one database recognise each other's repeats, rulings and daily totals and write no file. Live, two temporary gateways on a database of their own in the stack's Postgres served the marketing agent: through the first, one shift ran unattended ($4,075.47) and one was escalated ($29,117.01), with the daily total read from the ledger; through the second, the same proposals were recognised as decided and as already waiting. The gateway's account was then refused `UPDATE`, `DELETE` and `TRUNCATE` on that database. A copy of this machine's file ledger (11 events, 6 decisions) imported into a fresh database as identical records, once, and `autonomy.ps1` printed the same scorecard from either store. The running stack still uses the file.
 
-Budgets on calls and questions, and the cache of verified identities, are still kept in each gateway's memory: behind two gateways, a caller gets each budget twice. That is open item R6 in [GAPS.md](GAPS.md).
+**Call budgets are shared too.** With the Postgres store, the budgets on tool calls, questions and proposals are kept in a table of their own (`budget_charges`), so behind two gateways a caller still gets each budget once. Each charge takes a lock for that caller and meter, counts the window and records the call; the gateway's account may delete only old rows of that table. If the database cannot be reached, calls are refused with `budget_unavailable` rather than let through uncounted. With the file store, budgets stay in the one gateway's memory. The short-lived cache of verified identities is still kept per gateway (R6 in [GAPS.md](GAPS.md)).
+
+**Verified for budgets:** in the test suite against a real Postgres (in CI as well): two gateways on one database share one budget, four gateways charging 24 calls at once against a budget of ten let exactly ten through, and the gateway's account may delete budget rows but is refused deleting a ledger event. Not run live: the stack here uses the file store.
 
 ## 5. Let approvers sign in
 
@@ -174,6 +177,36 @@ Nothing an agent proposed goes out: no parameters, evidence SQL or reasons (a re
 
 **Verified here:** in the test suites, with in-memory exporters: spans, attributes, parent trace and metrics for proposals, refusals and model calls; nothing proposed and no credential on any span; token counts from JSON replies, streamed replies and embeddings. Live, in the Kubernetes end-to-end test ([KUBERNETES.md](KUBERNETES.md)) with an OpenTelemetry collector: the marketing agent's run arrived as one trace, the gateway's spans carried identity, role, decision and decision id, the model gate exported a span for each of upstream's model calls, and the request, proposal, ruling and model-call metrics arrived. Every audit line carried the run's trace id. On the Compose stack with a real build.nvidia.com key and a collector: the marketing agent's run in `ontology` mode arrived as one trace of 13 gateway spans under the id it printed, also found in its 6 audit lines; the model gate's spans arrived as separate traces, since upstream does not pass the trace on; and `stack.ps1 models` counted 63 calls (34 chat, 29 embedding) with every reply reporting its usage, 291,397 prompt and 17,916 completion tokens. Not run: a real tracing or metrics backend.
 
+## 7. Connect actions to your systems
+
+By default an agent carries out what policy allowed or a person approved, and reports the outcome. A policy can instead name a connector, and then the gateway carries the action out itself, once:
+
+```yaml
+onboarding_queue_escalation:
+  execute:
+    connector: webhook
+    url: ${AOA_ACTION_TICKETS_URL}       # read from the gateway's environment
+    secret: ${AOA_ACTION_TICKETS_SECRET} # optional: signs each request
+    dry_run: true                        # the default: record what would be sent, send nothing
+  escalation:
+    expires_after_hours: 72              # unruled by then: lapsed; the next proposal is decided afresh
+    approvals:
+      - {field: shift_amount_usd, above: 50000, required: 2}   # two different people above $50,000
+    notify:
+      connector: webhook
+      url: ${AOA_ACTION_APPROVALS_URL}   # told of each new escalation
+      dry_run: true
+```
+
+Set the addresses in `.env` (on Kubernetes: `gateway.actions.env`, and `gateway.actions.secretName` with `secretKeys` for signing secrets) and restart the gateway. A policy may read only variables whose names start with `AOA_ACTION_`, so a policy file cannot reach any other secret the gateway holds.
+
+- **One kind of connector: `webhook`.** An HTTP POST of JSON: the decision id, the action, who proposed it, its declared fields as the ledger recorded them, the decision and who approved it. Evidence SQL and answer ids are not sent. With a secret, the body is signed: `x-aoa-signature: sha256=<HMAC-SHA256 of the body>`.
+- **Once.** The agent asks the gateway to carry the action out (`POST /decisions/<id>/execute`). The gateway records the dispatch in the ledger before sending, so a second request is refused, and sends the decision id as `idempotency-key` so a receiver that honours it will not act twice on a retry. The outcome (`executed`, or `failed` with the HTTP status) is recorded by the gateway, not reported by the agent; the agent can no longer report an outcome for it.
+- **A dry run sends nothing.** It records `executed` with the detail `dry run: would POST to <host>`. The worked example's policies ship as dry runs. A connector that is not a dry run and has no address is refused with `connector_not_configured` before anything is recorded.
+- **A notice is best effort.** It is sent after the escalation is recorded and does not hold up the agent; delivered or not, an audit line says so (`notified`, `notify_failed`).
+
+**Verified here:** in the test suite: a signed POST with the idempotency key, a dry run, one dispatch only, a receiver that refuses (HTTP 500) recorded as `failed`, the agent's own outcome refused for a dispatched action, notices on a new escalation and not on a repeat, an expired escalation that cannot be approved and is decided afresh, two approvals from different people. Live, on a temporary gateway with its own ledger beside the stack, a copy of the marketing policy pointed at a receiver on the agents' network: the $4,357.08 shift was carried out by the gateway (`HTTP 202`), the receiver found the signature valid and the decision id as the idempotency key, and the $29,117.01 escalation was announced the same way. With the receiver not running, the gateway recorded the shift as `failed`. No real ticketing or advertising system has been connected.
+
 ## What is not ready for production
 
 | Need | State | Open item |
@@ -182,12 +215,12 @@ Nothing an agent proposed goes out: no parameters, evidence SQL or reasons (a re
 | Drift checks for goldens on data that changes daily | **Built:** a fixture copy for goldens, `-Live` for the live warehouse, `verify_ontology.ps1` for Auto Ontology (section 2). PostgreSQL only | R13 |
 | Approvers who sign in | **Built at the gateway**, by e-mail from the contracts (section 5). No approval screen; groups cannot be mapped to roles; no live ruling made from a session yet | R9 |
 | Ledger and daily totals shared by more than one gateway | **Built:** `AOA_LEDGER_STORE=postgres` (section 4). Not yet the default here | R6 |
-| Call budgets and identity caches shared by more than one gateway | **To build:** each gateway's memory | R6 |
+| Call budgets shared by more than one gateway | **Built** with the Postgres store (section 4); covered by tests, not run live. The identity cache is still per gateway | R6 |
 | Per-person data access | **In upstream** for Databricks only; not run through the gateway | R2 |
 | Kubernetes deployment, with TLS | **Built:** a Helm chart beside upstream's, TLS at the ingress and in the gateway pod, NetworkPolicies ([KUBERNETES.md](KUBERNETES.md)). Run on one single-node test cluster with a placeholder model key; upstream's 1.3.0 release there, not the pinned commit. Compose is still plain HTTP on loopback | R14 |
 | Helper scripts for Linux and macOS | **Built:** `scripts/aoa`, bash 3.2 or later. Not yet run on a Mac, nor to build and run a whole Compose stack on Linux | R11 |
 | Secrets in a vault | **Built on Kubernetes:** the chart uses Secrets you supply (External Secrets, Vault; tested with one made by hand), and the bootstrap keeps tokens in Secrets. On Compose the bootstrap reads `.env`. Upstream supports HashiCorp Vault for its own connection credentials | R14 |
-| Real action connectors | **To build:** both sample actions write a line to a file | R9c |
+| Real action connectors | **Built:** a signed webhook the gateway calls once, with a dry run (section 7). Run live against a test receiver; no real system of record connected | R9c |
 | Traces and metrics | **Built:** OpenTelemetry over OTLP/HTTP from the gateway and model gate (section 6). Run against a collector on Kubernetes and on Compose, not a real backend; no dashboards | R10 |
 | Token and warehouse-cost budgets per caller | **To build:** tokens are counted per model; upstream sends no caller with its model calls | R5 |
 

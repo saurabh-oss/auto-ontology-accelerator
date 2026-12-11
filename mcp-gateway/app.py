@@ -11,8 +11,12 @@ upstream leaves to the deployer:
   surface    optional MCP tool allow-list; REST limited to read operations
   redaction  e-mail addresses masked in everything that leaves
   policy     deterministic approve / escalate / deny for autonomous actions
+  answers    every answer passed to an agent is kept, so a proposal can rest on
+             an answer the gateway saw, compared with the certified metric
   ledger     every proposal, the human ruling on each escalation and what the
              agent then did, so autonomy can be widened on evidence
+  connectors an action a policy gives a connector is carried out by the
+             gateway, once, and escalations can be announced to people
   audit      one JSON line per decision
 
 Upstream is never modified; this process only proxies to it.
@@ -49,9 +53,10 @@ from guardrails import (
     SignInRoles,
     redact,
 )
+import connectors
 from ledger import DecisionLedger, LedgerError
-from ledger_store import open_store
-from policy import ESCALATE, EVIDENCE_FIELD, Lookup, PolicyEngine
+from ledger_store import SharedBudgets, open_store
+from policy import ESCALATE, RESERVED_FIELDS, Certify, Lookup, PolicyEngine
 from telemetry import Telemetry
 from warehouse import WarehouseLookup
 
@@ -88,6 +93,68 @@ _DROP_REQUEST = {
 }
 _DROP_PREFIXES = ("x-agent-", "x-aoa-", "x-forwarded-")
 
+# An answer is kept for proposals to cite up to this size; a larger one is kept as "truncated".
+MAX_ANSWER_ROWS = 2_000
+MAX_ANSWER_BYTES = 2 * 1024 * 1024
+ANSWER_ROUTE = "/api/chat/completions"
+
+
+def answer_rows(raw: Any) -> list[dict[str, Any]]:
+    """Rows as upstream returns them (a list holding JSON text per result set), as dicts."""
+    if isinstance(raw, str):
+        raw = json.loads(raw) if raw.strip() else []
+    rows: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str):
+            decoded = json.loads(item) if item.strip() else []
+            rows.extend(decoded if isinstance(decoded, list) else [decoded])
+        else:
+            rows.append(item)
+    return [{str(k).lower(): v for k, v in row.items()} for row in rows if isinstance(row, dict)]
+
+
+class AnswerCapture:
+    """Finds the answer in a streamed reply to a question, as the caller receives it.
+
+    Upstream streams server-sent events and ends with one ``result`` event that
+    holds the SQL it ran and the rows it got. ``feed`` takes the bytes leaving
+    the gateway and returns the answer once its line is complete, so it can be
+    recorded before the caller has read it.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = b""
+        self._overflow = False
+        self.found: dict[str, Any] | None = None
+
+    def feed(self, data: bytes) -> dict[str, Any] | None:
+        if self.found is not None:
+            return None
+        self._buffer += data
+        if len(self._buffer) > MAX_ANSWER_BYTES:
+            self._buffer, self._overflow = self._buffer[-1024:], True
+        *lines, self._buffer = self._buffer.split(b"\n")
+        for line in lines:
+            text = line.strip()
+            if not text.startswith(b"data:"):
+                continue
+            try:
+                event = json.loads(text[5:].strip())
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "result":
+                continue
+            answer = event.get("answer") if isinstance(event.get("answer"), dict) else {}
+            try:
+                rows = answer_rows(answer.get("sql_response_from_db"))
+            except ValueError:
+                rows = []
+            truncated = self._overflow or len(rows) > MAX_ANSWER_ROWS
+            self.found = {"sql": str(answer.get("sql_code") or ""), "rows": [] if truncated else rows,
+                          "truncated": truncated}
+            return self.found if self.found["sql"] else None
+        return None
+
 
 _FROM_ENV: Any = object()
 
@@ -97,13 +164,17 @@ def create_app(
     transport: httpx.AsyncBaseTransport | None = None,
     lookup: Lookup | None = _FROM_ENV,
     telemetry: Telemetry | None = None,
+    certify: Certify | None = _FROM_ENV,
 ) -> FastAPI:
     """Build the gateway. ``transport``, ``lookup`` (the warehouse, for verified
-    policy fields; read from AOA_DW_* settings by default) and ``telemetry`` (from
+    policy fields; read from AOA_DW_* settings by default), ``certify`` (runs a
+    certified metric's SQL; the same warehouse by default) and ``telemetry`` (from
     OTEL_* settings by default) are seams for tests."""
     cfg = settings or Settings.from_env()
     telemetry = telemetry or Telemetry.from_env()
-    warehouse = WarehouseLookup.from_env() if lookup is _FROM_ENV else lookup
+    from_env = WarehouseLookup.from_env() if _FROM_ENV in (lookup, certify) else None
+    warehouse = from_env if lookup is _FROM_ENV else lookup
+    certified_rows = (from_env.rows if from_env else None) if certify is _FROM_ENV else certify
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -113,16 +184,18 @@ def create_app(
             follow_redirects=False,
         )
         app.state.client = client
-        app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir, warehouse)
+        app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir, warehouse, certified_rows)
         app.state.identity = IdentityResolver(
             client, cfg.upstream_api_url, AgentRegistry(cfg.agent_registry),
             cfg.blocked_identities, cfg.enforce_identity_header,
             # Signed-in people named as approvers get their role, if it only approves.
             people=SignInRoles(cfg.sign_in_roles), approver_only=app.state.policy.approver_only,
         )
-        app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions)
+        # With the Postgres ledger, budgets live beside it, so every gateway counts the same calls.
+        shared = SharedBudgets.from_env() if (cfg.ledger_store or "").lower() == "postgres" else None
+        app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions, shared, "calls")
         # Proposals are metered apart from tool calls: each one is written to the ledger.
-        app.state.proposals = BudgetLedger(cfg.budget_window_s, cfg.max_proposals, cfg.max_proposals)
+        app.state.proposals = BudgetLedger(cfg.budget_window_s, cfg.max_proposals, cfg.max_proposals, shared, "proposals")
         app.state.audit = AuditLog(cfg.audit_log)
         # A ledger that cannot be opened stops the gateway: deciding without a record is not an option.
         app.state.ledger = DecisionLedger(cfg.decision_ledger, open_store(cfg.ledger_store, cfg.decision_ledger))
@@ -207,23 +280,39 @@ def create_app(
 
         headers = {k: v for k, v in upstream.headers.items() if k.lower() not in _HOP_BY_HOP}
         headers["x-aoa-request-id"] = request.state.request_id
+        # A question's answer is kept under the request id, which the caller cites to rest a proposal on it.
+        capture = AnswerCapture() if route == ANSWER_ROUTE and upstream.status_code == 200 else None
+        if capture is not None:
+            headers["x-aoa-answer-id"] = request.state.request_id
         audit(
             request, route=route, method=request.method, identity=caller.identity,
             credential=caller.credential, decision="allow", status=upstream.status_code,
             latency_ms=round((time.monotonic() - started) * 1000), **extra_audit,
         )
 
+        async def keep(out: bytes) -> None:
+            # Before the bytes leave: the answer is on record by the time the caller has read it.
+            answer = capture.feed(out) if capture is not None and out else None
+            if answer is None:
+                return
+            try:
+                await run_in_threadpool(
+                    app.state.ledger.answered, request.state.request_id, caller.identity, "question",
+                    answer["sql"], answer["rows"], answer["truncated"],
+                )
+            except LedgerError:
+                logger.error("answer %s could not be recorded; a proposal cannot rest on it", request.state.request_id)
+
         async def body_stream() -> AsyncIterator[bytes]:
             redactor = LineRedactor() if cfg.redact_pii else None
             async for chunk in upstream.aiter_raw():
-                if redactor is None:
-                    yield chunk
-                else:
-                    out = redactor.feed(chunk)
-                    if out:
-                        yield out
+                out = chunk if redactor is None else redactor.feed(chunk)
+                await keep(out)
+                if out:
+                    yield out
             if redactor is not None:
                 tail = redactor.flush()
+                await keep(tail + (b"\n" if tail and not tail.endswith(b"\n") else b""))
                 if tail:
                     yield tail
 
@@ -341,7 +430,8 @@ def create_app(
                 blocked = [t for t in tools if cfg.allowed_tools and t.lower() not in cfg.allowed_tools]
                 if blocked:
                     raise GuardrailError(403, "tool_not_allowed", f"Tool not permitted through this gateway: {', '.join(blocked)}.")
-                app.state.budget.charge(caller.identity, len(tools), sum(t in QUESTION_TOOLS for t in tools))
+                await run_in_threadpool(app.state.budget.charge, caller.identity, len(tools),
+                                        sum(t in QUESTION_TOOLS for t in tools))
             except GuardrailError as err:
                 audit(
                     request, route="mcp", method="POST", identity=caller.identity,
@@ -371,7 +461,7 @@ def create_app(
             if cost is None:
                 raise GuardrailError(403, "route_not_exposed", f"{request.method} {route} is not exposed through the gateway.")
             if cost != "free":
-                app.state.budget.charge(caller.identity, 1, 1 if cost == "question" else 0)
+                await run_in_threadpool(app.state.budget.charge, caller.identity, 1, 1 if cost == "question" else 0)
         except GuardrailError as err:
             return refuse(request, err, route, caller)
         return await proxy(request, caller, cfg.upstream_api_url + route, await request.body(), route, {})
@@ -391,11 +481,13 @@ def create_app(
 
     @app.get("/usage")
     async def usage(request: Request) -> Response:
+        caller: Caller | None = None
         try:
             caller = await app.state.identity.resolve(request.headers)
+            used = await run_in_threadpool(app.state.budget.usage, caller.identity)
         except GuardrailError as err:
-            return refuse(request, err, "/usage")
-        return JSONResponse({"identity": caller.identity, **app.state.budget.usage(caller.identity)})
+            return refuse(request, err, "/usage", caller)
+        return JSONResponse({"identity": caller.identity, **used})
 
     @app.get("/policy")
     async def policy_describe(request: Request) -> Response:
@@ -427,8 +519,10 @@ def create_app(
         try:
             body = await bounded_body(request)
             try:
-                app.state.proposals.charge(caller.identity, 1, 0)
-            except GuardrailError:
+                await run_in_threadpool(app.state.proposals.charge, caller.identity, 1, 0)
+            except GuardrailError as err:
+                if err.status != 429:
+                    raise
                 raise GuardrailError(
                     429, "proposal_budget_exceeded",
                     f"Proposal budget exhausted: {cfg.max_proposals} per {cfg.budget_window_s}s for this identity.",
@@ -458,10 +552,14 @@ def create_app(
                 earlier = ledger.earlier(caller.identity, action)
                 # Only declared fields are kept: the engine refuses a proposal carrying
                 # others, and nothing undeclared reaches the ledger or the audit log.
-                declared = set((app.state.policy.action(action) or {}).get("fields") or {}) | {EVIDENCE_FIELD}
+                declared = set((app.state.policy.action(action) or {}).get("fields") or {}) | set(RESERVED_FIELDS)
                 kept = {k: v for k, v in params.items() if k in declared}
                 keys = ledger.keys(kept)
-                made = app.state.policy.evaluate(caller.identity, caller.role, action, params, earlier=earlier, keys=keys)
+                made = app.state.policy.evaluate(
+                    caller.identity, caller.role, action, params, earlier=earlier, keys=keys,
+                    # The answers this identity was given, as the gateway saw them.
+                    answers=ledger.answers_for(caller.identity),
+                )
                 # Recorded so an approver can see what was proposed; evidence SQL may
                 # quote literals, so it goes through the same redaction as responses.
                 # So do the reasons kept on record, which may quote a target. The caller
@@ -495,7 +593,61 @@ def create_app(
             reasons=on_record.reasons, policy_version=decision.policy_version, mode=decision.mode,
             would_have=decision.would_have, repeat_of=decision.repeat_of, params=recorded,
         )
-        return JSONResponse(decision.as_dict(), headers={"x-aoa-request-id": request.state.request_id})
+        notify = ((app.state.policy.action(action) or {}).get("escalation") or {}).get("notify")
+        announce = None
+        if notify and decision.decision == ESCALATE and not decision.repeat_of:
+            announce = BackgroundTask(announce_escalation, notify, on_record, caller.identity)
+        return JSONResponse(decision.as_dict(), headers={"x-aoa-request-id": request.state.request_id},
+                            background=announce)
+
+    async def announce_escalation(notify: dict[str, Any], decision: Any, proposed_by: str) -> None:
+        """Tell the approvers an escalation is waiting. Best effort: the ledger, not the message, is the record."""
+        approvers = f"{decision.approvals_required} approvers" if decision.approvals_required > 1 else "an approver"
+        text = (f"{decision.action} by {proposed_by} is waiting for {approvers} ({decision.escalate_to}): "
+                f"{decision.reasons[0]} Rule on it with: approve {decision.decision_id[:8]}")
+        payload = {
+            "text": text, "decision_id": decision.decision_id, "action": decision.action, "proposed_by": proposed_by,
+            "escalate_to": decision.escalate_to, "reasons": decision.reasons,
+            "approvals_required": decision.approvals_required, "expires": decision.expires,
+        }
+        delivered = await connectors.deliver(app.state.client, notify, payload, f"notify-{decision.decision_id}")
+        app.state.audit.write(route="notify", decision="notified" if delivered.ok else "notify_failed",
+                              action=decision.action, decision_id=decision.decision_id, detail=delivered.detail)
+
+    @app.post("/certified")
+    async def certified(request: Request) -> Response:
+        """Run a certified metric from semantic-packs/ as the warehouse's read-only role.
+
+        The result is an answer like any other: kept under the request id, so a
+        proposal can rest on it. Agents use it in place of reading the warehouse.
+        """
+        route = "/certified"
+        caller: Caller | None = None
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+            body = await json_body(request)
+            name = str(body.get("metric") or "")[:200]
+            definition = app.state.policy.metric(name)
+            if definition is None:
+                raise GuardrailError(404, "unknown_metric", f"No pack in semantic-packs defines a metric named '{name}'.")
+            if certified_rows is None:
+                raise GuardrailError(503, "no_warehouse", "The gateway has no warehouse connection to run certified metrics with.")
+            await run_in_threadpool(app.state.budget.charge, caller.identity, 1, 0)
+            try:
+                rows = await run_in_threadpool(certified_rows, name, str(definition["sql"]))
+            except Exception as exc:  # noqa: BLE001 - reported to the caller as a failed read, nothing more
+                logger.warning("certified metric %s failed: %s", name, type(exc).__name__)
+                raise GuardrailError(502, "warehouse_error", f"{name} could not be read from the warehouse ({type(exc).__name__}).") from None
+            rows = json.loads(redact(json.dumps(rows, default=str).encode()).decode()) if cfg.redact_pii else rows
+            sql = " ".join(str(definition["sql"]).split())
+            await run_in_threadpool(app.state.ledger.answered, request.state.request_id, caller.identity,
+                                    "certified", sql, rows, False, name)
+        except (GuardrailError, LedgerError) as err:
+            return refuse(request, as_guardrail(err), route, caller)
+        audit(request, route=route, method="POST", identity=caller.identity, credential=caller.credential,
+              decision="allow", status=200, metric=name, rows=len(rows))
+        return JSONResponse({"answer_id": request.state.request_id, "metric": name, "sql": sql, "rows": rows},
+                            headers={"x-aoa-request-id": request.state.request_id, "x-aoa-answer-id": request.state.request_id})
 
     # -- gateway-native: the decision ledger --------------------------------------
     def as_guardrail(err: GuardrailError | LedgerError) -> GuardrailError:
@@ -587,6 +739,49 @@ def create_app(
         audit(
             request, route=route, method="POST", identity=caller.identity, role=caller.role,
             decision=status, action=record["action"], decision_id=decision_id,
+        )
+        return JSONResponse(record, headers={"x-aoa-request-id": request.state.request_id})
+
+    @app.post("/decisions/{decision_id}/execute")
+    async def decisions_execute(request: Request, decision_id: str) -> Response:
+        """Carry out an auto-executed or approved action through its policy's connector, once.
+
+        The proposing agent asks; the gateway sends the request and records the
+        outcome itself, so the record of what happened does not rest on the agent's word.
+        """
+        route = "/decisions/{id}/execute"
+        caller: Caller | None = None
+        try:
+            caller = await app.state.identity.resolve(request.headers)
+            record = await run_in_threadpool(app.state.ledger.get, decision_id)
+            if record["proposed_by"].lower() != caller.identity.lower():
+                raise GuardrailError(403, "not_your_decision", "Only the identity that proposed an action may have it carried out.")
+            connector = (app.state.policy.action(record["action"]) or {}).get("execute")
+            if not connector:
+                raise GuardrailError(409, "agent_executes", f"'{record['action']}' has no connector: the agent carries it "
+                                                            "out and reports the outcome to /decisions/{id}/outcome.")
+            if not connectors.configured(connector):
+                raise GuardrailError(503, "connector_not_configured", f"The connector for '{record['action']}' has no "
+                                                                      "address; nothing was sent and the action may be retried.")
+            record = await run_in_threadpool(app.state.ledger.dispatch, decision_id, caller.identity)
+        except (GuardrailError, LedgerError) as err:
+            return refuse(request, as_guardrail(err), route, caller)
+        payload = {
+            "decision_id": decision_id, "action": record["action"], "proposed_by": record["proposed_by"],
+            "params": {k: v for k, v in (record.get("params") or {}).items() if k not in RESERVED_FIELDS},
+            "decision": record["decision"], "approved_by": [a.get("by") for a in record.get("approvals") or []],
+            "policy_version": record.get("policy_version"),
+        }
+        delivered = await connectors.deliver(app.state.client, connector, payload, decision_id)
+        try:
+            record = await run_in_threadpool(app.state.ledger.outcome, decision_id, "aoa-gateway",
+                                             "executed" if delivered.ok else "failed", delivered.detail, True)
+        except LedgerError as err:
+            return refuse(request, as_guardrail(err), route, caller)
+        audit(
+            request, route=route, method="POST", identity=caller.identity, role=caller.role,
+            decision=record["status"], action=record["action"], decision_id=decision_id,
+            connector=connector.get("connector"), dry_run=delivered.dry_run,
         )
         return JSONResponse(record, headers={"x-aoa-request-id": request.state.request_id})
 

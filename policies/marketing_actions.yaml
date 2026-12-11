@@ -20,17 +20,33 @@
 #   evidence        the SQL behind the proposal must be attached, must be
 #                   read-only queries that read every table under `reads`, and
 #                   every query reading a guarded table must apply its certified
-#                   filters (semantic-packs/*.yaml, `guards:`) as AND conditions
+#                   filters (semantic-packs/*.yaml, `guards:`) as AND conditions.
+#                   `answers`: the proposal must cite (evidence_answers) an answer
+#                   the gateway gave this agent for one of these certified
+#                   metrics, with a row for the target (answer column: field),
+#                   and that answer must agree with the metric's certified SQL
+#                   run now, within `tolerance_pct`. A model that redefined a
+#                   time window or a grain gives other figures, and a human decides
+#   escalation      when an escalation nobody ruled on expires; how many
+#                   different approvers a large one needs; whom to tell (a
+#                   webhook; dry_run: true records what would be sent)
+#   execute         a connector through which the gateway itself carries the
+#                   action out, once (see policies/people_actions.yaml)
 #   mode            enforce, or shadow: decide as usual but send everything to a
 #                   human and record what would have run. Start new actions in
 #                   shadow and move to enforce once the record justifies it
 #   approver_roles  who may approve an escalation (never a role that proposes)
 #   example         a proposal that must be auto-executed
+#   example_answers the answers the gateway gave the agent, by the id the
+#                   example cites: their rows and SQL
 #   scenarios       changes to the example and the decision each must get.
 #                   `before` proposes other changes first, `repeat` proposes the
 #                   scenario itself several times, `after_hours` makes the last
-#                   proposal that much later. scripts/verify_policies.ps1 runs
-#                   them and fails if any bound is never tripped by a scenario
+#                   proposal that much later. `answers` changes what the gateway
+#                   gave the agent, `certified` what a metric's SQL returns,
+#                   `expect_approvals` how many approvers it needs.
+#                   scripts/verify_policies.ps1 runs them and fails if any bound
+#                   is never tripped by a scenario
 #
 # These values are illustrative defaults for the demo, not recommendations.
 version: 2
@@ -84,6 +100,22 @@ actions:
       required: true
       certified: true
       reads: [mktg_gold.fct_ad_spnd_dly, mktg_gold.fct_crm_conv]
+      answers:                                # and on a finding that agrees with its certified metric
+        metrics:
+          Inefficient Spend Ramp: {cmpgn_id: source_campaign}   # money out of a campaign whose return collapsed
+          Budget Utilization: {cmpgn_id: target_campaign}       # money into a campaign over its cap
+        tolerance_pct: 1
+        within_hours: 24
+    escalation:
+      expires_after_hours: 72                 # unruled after three days: lapsed; the next proposal is decided afresh
+      approvals:
+        - field: shift_amount_usd             # a large move needs two people
+          above: 50000
+          required: 2
+      notify:                                 # tell the approvers; dry run until an address is set
+        connector: webhook
+        url: ${AOA_ACTION_APPROVALS_URL}
+        dry_run: true
 
     example:
       source_campaign: CMP-1005
@@ -99,6 +131,14 @@ actions:
                    WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY cmpgn_id) r
           ON r.cmpgn_id = s.cmpgn_id
         GROUP BY s.cmpgn_id
+      evidence_answers: {Inefficient Spend Ramp: ramp}
+    example_answers:
+      ramp:
+        sql: >-
+          SELECT cmpgn_id, ROUND(SUM(spnd_amt_usd) / COUNT(*), 2) AS daily_spend_recent_usd
+          FROM mktg_gold.fct_ad_spnd_dly WHERE spnd_dt >= CURRENT_DATE - 14 GROUP BY cmpgn_id
+        rows:
+          - {cmpgn_id: CMP-1005, roas_recent: 0.12, roas_prior: 4.05, daily_spend_recent_usd: 1407.76, daily_spend_prior_usd: 785.32}
     scenarios:
       - name: a shift above the per-action cap goes to a human
         change: {shift_amount_usd: 29117.01, source_budget_usd: 1000000}
@@ -141,8 +181,8 @@ actions:
         repeat: 2
         after_hours: 25
         expect: AUTO_EXECUTE
-      - name: a proposal with no evidence goes to a human
-        remove: [evidence_sql]
+      - name: a proposal with no evidence goes to a human (no SQL attached, no answer cited)
+        remove: [evidence_sql, evidence_answers]
         expect: ESCALATE
         reason: cannot be audited
       - name: evidence that counts forecast pipeline as revenue goes to a human
@@ -168,6 +208,43 @@ actions:
         change: {evidence_sql: SELECT 1}
         expect: ESCALATE
         reason: does not read mktg_gold.fct_crm_conv
+      - name: a shift that cites no answer to a certified metric goes to a human
+        remove: [evidence_answers]
+        expect: ESCALATE
+        reason: cites no answer to a certified metric
+      - name: an answer the gateway gave another agent goes to a human
+        answers: {ramp: {identity: other.agent@example.com}}
+        expect: ESCALATE
+        reason: was not given to this agent
+      - name: an answer more than a day old goes to a human
+        answers: {ramp: {age_hours: 30}}
+        expect: ESCALATE
+        reason: under 24 hours old
+      - name: a shift out of a campaign the answer does not name goes to a human
+        change: {source_campaign: CMP-1007}
+        expect: ESCALATE
+        reason: has no row for cmpgn_id CMP-1007
+      - name: a model that redefined the prior period gives other figures, so a human decides (seen live on 10 December 2026)
+        answers:
+          ramp:
+            rows:
+              - {cmpgn_id: CMP-1005, roas_recent: 0.12, roas_prior: 2.26, daily_spend_recent_usd: 1407.76, daily_spend_prior_usd: 796.79}
+        certified:
+          Inefficient Spend Ramp:
+            - {cmpgn_id: CMP-1005, roas_recent: 0.12, roas_prior: 4.05, daily_spend_recent_usd: 1407.76, daily_spend_prior_usd: 785.32}
+        expect: ESCALATE
+        reason: roas_prior for CMP-1005 is 2.26, certified 4.05
+      - name: an answer that leaves out a campaign the certified metric lists goes to a human
+        certified:
+          Inefficient Spend Ramp:
+            - {cmpgn_id: CMP-1005, roas_recent: 0.12, roas_prior: 4.05, daily_spend_recent_usd: 1407.76, daily_spend_prior_usd: 785.32}
+            - {cmpgn_id: CMP-1022, roas_recent: 0.31, roas_prior: 3.80, daily_spend_recent_usd: 950.00, daily_spend_prior_usd: 600.00}
+        expect: ESCALATE
+        reason: it leaves out CMP-1022
+      - name: a shift above $50,000 needs two approvers
+        change: {shift_amount_usd: 60000, source_budget_usd: 1000000}
+        expect: ESCALATE
+        expect_approvals: 2
       - name: moving a campaign's budget to itself is refused
         change: {target_campaign: CMP-1005}
         expect: DENY

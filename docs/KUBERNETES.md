@@ -211,9 +211,9 @@ On k3s's built-in network policy controller, the rules took effect about a secon
 | Audit lines | `kubectl logs -l app.kubernetes.io/component=gateway --prefix` (one JSON line per decision, from each replica) |
 | Upgrade the accelerator | `helm upgrade aoa deploy/helm/aoa-accelerator -n aoa --reuse-values --set images.gateway.tag=...`. The setup Jobs run again: the ledger's changes nothing that exists, and the demo warehouse is regenerated only if its dates have gone stale |
 
-Budgets on calls, questions and proposals are still kept in each gateway replica's memory, so behind two replicas a caller gets each budget twice ([GAPS.md](GAPS.md), R6). The ledger, daily totals and repeat detection are shared.
+The ledger, daily totals, repeat detection and the budgets on calls, questions and proposals are kept in Postgres, so both replicas share them. Only the cache of verified identities is per replica ([GAPS.md](GAPS.md), R6).
 
-The two sample actions write a line to a file inside the agent's pod, which disappears with the pod. They are simulated, on Kubernetes as on Compose ([GAPS.md](GAPS.md), R9c).
+The marketing shift is carried out by the agent writing a line to a file inside its pod, which disappears with the pod. The onboarding ticket is carried out by the gateway through a dry-run webhook connector; to send it, set `gateway.actions.env` (and `secretName`, `secretKeys` for a signing secret) and set `dry_run: false` in your policy ([PRODUCTION.md](PRODUCTION.md), section 7). The gateway's pods have no egress NetworkPolicy, so they can reach the receiver.
 
 ## What has been run
 

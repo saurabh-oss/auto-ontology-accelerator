@@ -167,7 +167,7 @@ Say: the agent found four backlogs and proposed four tickets. The gateway decide
 
   onboarding_queue_escalation: HRIS  2 overdue task(s)
     approved by people.approver@example.com
-    -> executed (simulated ticket in the owning system's queue; see var/agent/executed_actions.jsonl)
+    -> executed by the gateway (dry run: would POST to an address that is not configured)
 ```
 
 Say: the approver is a separate account with a separate role. The gateway refuses a ruling from the agent, from anyone without the approver role, and from whoever made the proposal. Here the approver uses a command line; in their stack it is a button in the tool their people already use, calling the same route.
@@ -234,7 +234,7 @@ Say: the 11-task backlog would now be raised with no person involved, and the re
 
 | Question | Honest answer |
 | --- | --- |
-| Does it connect to Workday or ServiceNow? | Not here. Actions are simulated: "carry out" writes a line to a file. The seam is one function in [`agents/runtime.py`](../agents/runtime.py) that runs only for a decision the ledger reports as executable. Connecting a real system is work to do (GAPS, R9c). |
+| Does it connect to Workday or ServiceNow? | Not here. The marketing shift is "carried out" by the agent writing a line to a file; the onboarding ticket goes through the gateway's webhook connector as a dry run. Point a policy's `execute:` connector at a receiver in front of the real system and the gateway calls it once, signed, only for a decision the ledger reports as executable ([PRODUCTION.md](PRODUCTION.md), section 7). No real system has been connected (GAPS, R9c). |
 | Do we have to use your agent code? | No. An agent built in any framework needs three HTTP calls: propose, read decisions, report the outcome. They are listed in [WORKFLOWS.md](WORKFLOWS.md#adding-your-own-workflow). |
 | How do approvers work in practice? | Here, a command line. The gateway holds the queue and enforces who may rule. Connecting a chat or ticketing tool and mapping identity-provider groups to approver roles is work to do (R9). |
 | Can it act on one employee's record? | The sample action carries counts only, and a ticket that names a person always goes to a human. Actions about a named employee, and per-person data access, are not built (R2, R8). For HR data that is the main gap between this and production. |
@@ -422,6 +422,6 @@ Two things need testing before anyone relies on this, and both are listed as wor
 | KPI definitions, golden values, traps | Real: run against the warehouse every time |
 | Question answering | Real: NVIDIA Auto Ontology with a model behind it, when you leave off `-Evidence certified-sql` |
 | The warehouse | Synthetic and deterministic: a fictional company, about 24,000 rows, with incidents planted |
-| The systems of record | Not present. "Carry out" writes a line to `var\agent\executed_actions.jsonl` |
+| The systems of record | Not present. The marketing shift writes a line to `var\agent\executed_actions.jsonl`; the onboarding ticket goes to the gateway's webhook connector as a dry run (set `AOA_ACTION_TICKETS_URL` and `dry_run: false` to send it) |
 | The approver's tool | A command-line script standing in for a real approval tool |
 | Databricks | Not present. PostgreSQL stands in; the Databricks path is a plan with labels |

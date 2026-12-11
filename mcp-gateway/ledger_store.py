@@ -219,6 +219,81 @@ class PostgresStore:
         self._insert(event)
 
 
+# Lock class for budget rows, apart from the ledger's lock: a budget charge never waits on a decision.
+BUDGET_LOCK_CLASS = 0x414F_4142  # "AOAB"
+
+
+class SharedBudgets:
+    """Call budgets kept in the ledger's database, so every gateway sharing it counts the same calls.
+
+    One row per charge in ``budget_charges``; a charge counts the rows in the
+    window and inserts its own under a lock per (meter, identity), so two
+    gateways cannot both spend the last call. Rows older than a day past the
+    window are deleted now and then: the only table the gateway may delete from.
+    """
+
+    def __init__(self, connect: dict[str, Any]) -> None:
+        import threading
+
+        self._connect = connect
+        self._conn: Any = None
+        self._lock = threading.Lock()
+        self._charges = 0
+
+    @classmethod
+    def from_env(cls) -> "SharedBudgets":
+        return cls(PostgresStore.from_env()._connect)
+
+    def _db(self) -> Any:
+        import psycopg
+
+        if self._conn is None or self._conn.closed or self._conn.broken:
+            try:
+                self._conn = psycopg.connect(**self._connect, connect_timeout=5, autocommit=True,
+                                             options="-c statement_timeout=5000")
+            except psycopg.Error as exc:
+                raise StoreError(f"budget database unreachable: {type(exc).__name__}") from exc
+        return self._conn
+
+    def _used(self, conn: Any, meter: str, identity: str, window_s: int) -> tuple[int, int]:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(calls), 0), COALESCE(SUM(questions), 0) FROM budget_charges "
+            "WHERE meter = %s AND identity = %s AND at > now() - make_interval(secs => %s)",
+            (meter, identity, window_s),
+        ).fetchone()
+        return int(row[0]), int(row[1])
+
+    def charge(self, meter: str, identity: str, calls: int, questions: int, window_s: int,
+               allowed: Any) -> None:
+        """Count a charge, or raise what ``allowed(calls_used, questions_used)`` raises when it would exceed the budget."""
+        import psycopg
+
+        identity = identity.lower()
+        with self._lock:
+            try:
+                conn = self._db()
+                with conn.transaction():
+                    conn.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (BUDGET_LOCK_CLASS, f"{meter}:{identity}"))
+                    allowed(*self._used(conn, meter, identity, window_s))
+                    conn.execute("INSERT INTO budget_charges (meter, identity, calls, questions) VALUES (%s, %s, %s, %s)",
+                                 (meter, identity, calls, questions))
+                self._charges += 1
+                if self._charges % 500 == 1:
+                    conn.execute("DELETE FROM budget_charges WHERE at < now() - make_interval(secs => %s)",
+                                 (window_s + 86_400,))
+            except psycopg.Error as exc:
+                raise StoreError(f"budget database error: {type(exc).__name__}") from exc
+
+    def used(self, meter: str, identity: str, window_s: int) -> tuple[int, int]:
+        import psycopg
+
+        with self._lock:
+            try:
+                return self._used(self._db(), meter, identity.lower(), window_s)
+            except psycopg.Error as exc:
+                raise StoreError(f"budget database error: {type(exc).__name__}") from exc
+
+
 def open_store(kind: str | None, path: str | None) -> FileStore | PostgresStore:
     """The store AOA_LEDGER_STORE names. ``path`` is the file ledger (imported by Postgres once)."""
     if (kind or "file").lower() == "postgres":

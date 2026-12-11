@@ -10,7 +10,9 @@ Two checks per contract:
               copy of yours with known incidents), where the incidents are planted, the
               agent's own logic must propose exactly the actions the contract
               lists, and the gateway's own policy engine must decide each as
-              stated. Evidence is the certified SQL, so no model is involved.
+              stated. Evidence is the certified SQL, so no model is involved;
+              it is handed to the engine as the answers the gateway would have
+              kept, and compared with the certified metrics as a live proposal is.
 
     python tools/workflows.py verify            # both checks (needs the warehouse)
     python tools/workflows.py verify --static   # consistency only (needs nothing)
@@ -34,7 +36,7 @@ CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 sys.path.insert(0, str(ROOT / "mcp-gateway"))
 sys.path.insert(0, str(ROOT / "agents"))
 
-from policy import SCENARIO_NOW, PolicyEngine  # noqa: E402
+from policy import SCENARIO_NOW, PolicyEngine, stamp  # noqa: E402
 from warehouse import WarehouseLookup  # noqa: E402
 
 POLICIES, PACKS = str(CONTENT / "policies"), str(CONTENT / "semantic-packs")
@@ -104,10 +106,20 @@ def rehearse(spec: dict[str, Any]) -> list[tuple[bool, str, str]]:
 
     found = runtime.certified_evidence(agent.certified_statements())
     evidence = {key: runtime.require_shape(agent.REQUIRED_COLUMNS, key, e) for key, e in found.items()}
-    # The gateway's engine and files, with a clean day, checking verified fields against this warehouse.
-    engine = PolicyEngine(POLICIES, PACKS, WarehouseLookup.from_env())
+    # What the gateway would have kept had the agent asked it: each certified metric as an answer.
+    identity = spec["agent"]["identity"]
+    answers = {}
+    for key, metric in getattr(agent, "METRICS", {}).items():
+        if key in evidence:
+            e = evidence[key]
+            e.answer_id, e.metric = f"rehearsal-{key}", metric
+            answers[e.answer_id] = {"answer_id": e.answer_id, "identity": identity, "ts": stamp(SCENARIO_NOW),
+                                    "sql": e.sql, "rows": e.rows, "truncated": False}
+    # The gateway's engine and files, with a clean day, checking verified fields and answers against this warehouse.
+    warehouse = WarehouseLookup.from_env()
+    engine = PolicyEngine(POLICIES, PACKS, warehouse, warehouse.rows if warehouse else None)
     decided = [
-        (action, params, engine.evaluate(spec["agent"]["identity"], spec["agent"]["role"], action, params, SCENARIO_NOW))
+        (action, params, engine.evaluate(identity, spec["agent"]["role"], action, params, SCENARIO_NOW, answers=answers))
         for action, params in agent.build_proposals(evidence)
     ]
 

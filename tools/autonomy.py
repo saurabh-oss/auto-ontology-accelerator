@@ -48,6 +48,7 @@ def show_scorecard(records: list[dict], as_json: bool) -> int:
         print(f"\n{action}")
         print(f"  proposed {c['proposed']}:  ran unattended {c['auto_executed']}   sent to a human {c['escalated']}   denied {c['denied']}")
         print(f"  human rulings:  approved {c['approved']}   rejected {c['rejected']}   still pending {c['pending']}"
+              f"   expired unruled {c.get('expired', 0)}"
               f"   (approval rate {pct(c['approval_rate'])})")
         print(f"  carried out:    executed {c['executed']}   failed {c['failed']}")
         if c["repeats_refused"] or c["repeats_folded"]:

@@ -160,3 +160,85 @@ def test_gateways_sharing_the_ledger_decide_repeats_and_daily_limits_together(le
     assert two.get(f"/decisions/{third['decision_id']}", headers=AGENT).json()["status"] == "executed"
     # Nothing was written to the file ledger.
     assert not (tmp_path / "decisions.jsonl").exists()
+
+
+# -- phase 5: answers, several approvals and call budgets, shared --------------------
+def test_an_answer_kept_by_one_gateway_can_be_cited_through_another(ledger_db):
+    a, b = DecisionLedger(None, PostgresStore(ledger_db)), DecisionLedger(None, PostgresStore(ledger_db))
+    a.answered("answer-1", "Agent@example.com", "question", "SELECT 1", [{"cmpgn_id": "CMP-1"}], False)
+    seen = b.answers_for("agent@example.com")
+    assert seen["answer-1"]["rows"] == [{"cmpgn_id": "CMP-1"}] and not b.answers_for("other@example.com")
+
+
+def test_two_approvals_from_two_gateways_approve_an_escalation(ledger_db):
+    a, b = DecisionLedger(None, PostgresStore(ledger_db)), DecisionLedger(None, PostgresStore(ledger_db))
+    escalation = Decision(ESCALATE, "act", ["large"], "v1", approvals_required=2)
+    made = a.propose(escalation, "agent@example.com", "agent", {"target": "T-1"})
+    a.resolve(made["decision_id"], "first@example.com", "approved", "")
+    with pytest.raises(LedgerError) as twice:
+        b.resolve(made["decision_id"], "FIRST@example.com", "approved", "")
+    assert twice.value.code == "already_approved"
+    assert b.resolve(made["decision_id"], "second@example.com", "approved", "")["status"] == "approved"
+    assert a.get(made["decision_id"])["executable"]
+
+
+def test_call_budgets_are_shared_by_every_gateway(ledger_db):
+    from guardrails import BudgetLedger, GuardrailError
+    from ledger_store import SharedBudgets
+
+    first = BudgetLedger(3600, 3, 1, SharedBudgets(ledger_db), "calls")
+    second = BudgetLedger(3600, 3, 1, SharedBudgets(ledger_db), "calls")
+    proposals = BudgetLedger(3600, 1, 1, SharedBudgets(ledger_db), "proposals")
+    first.charge("agent@example.com", 1, 1)
+    second.charge("Agent@example.com", 1, 0)
+    with pytest.raises(GuardrailError) as questions:
+        second.charge("agent@example.com", 1, 1)          # the one question was spent through the first gateway
+    assert questions.value.code == "question_budget_exceeded"
+    first.charge("agent@example.com", 1, 0)
+    with pytest.raises(GuardrailError) as calls:
+        second.charge("agent@example.com", 1, 0)
+    assert calls.value.code == "call_budget_exceeded"
+    assert second.usage("agent@example.com")["tool_calls_used"] == 3
+    # Another meter and another identity are counted apart.
+    proposals.charge("agent@example.com", 1, 0)
+    first.charge("other@example.com", 1, 0)
+
+
+def test_concurrent_charges_never_spend_more_than_the_budget(ledger_db):
+    from guardrails import BudgetLedger, GuardrailError
+    from ledger_store import SharedBudgets
+
+    gateways = [BudgetLedger(3600, 10, 10, SharedBudgets(ledger_db), "calls") for _ in range(4)]
+    spent: list[int] = []
+
+    def spend(budget: BudgetLedger) -> None:
+        for _ in range(6):
+            try:
+                budget.charge("agent@example.com", 1, 0)
+                spent.append(1)
+            except GuardrailError:
+                pass
+
+    threads = [threading.Thread(target=spend, args=(g,)) for g in gateways]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(spent) == 10
+
+
+def test_the_gateway_role_may_prune_budgets_but_never_edit_the_record(ledger_db):
+    with psycopg.connect(**ledger_db, autocommit=True) as conn:
+        conn.execute("INSERT INTO budget_charges (meter, identity, calls, questions) VALUES ('calls', 'a', 1, 0)")
+        conn.execute("DELETE FROM budget_charges WHERE identity = 'a'")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("DELETE FROM decision_events")
+
+
+def test_a_gateway_on_the_postgres_ledger_shares_its_budgets(ledger_db, gateway):
+    client, _, _ = gateway(ledger_store="postgres", max_tool_calls=2, max_questions=5)
+    other, _, _ = gateway(ledger_store="postgres", max_tool_calls=2, max_questions=5)
+    assert client.get("/api/terms", headers=AGENT).status_code == 200
+    assert other.get("/api/terms", headers=AGENT).status_code == 200
+    assert client.get("/api/terms", headers=AGENT).json()["error"] == "call_budget_exceeded"
+    assert other.get("/usage", headers=AGENT).json()["tool_calls_used"] == 2

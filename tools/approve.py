@@ -49,6 +49,15 @@ def describe(d: dict[str, Any]) -> str:
              f"          {shown}",
              f"          why: {d['params'].get('rationale', '')}"]
     lines += [f"          - {reason}" for reason in d["reasons"]]
+    needed = int(d.get("approvals_required") or 1)
+    given = [a.get("by", "") for a in d.get("approvals") or []]
+    if needed > 1:
+        so_far = f" so far: {', '.join(given)}" if given else ""
+        lines.append(f"          needs {needed} different approvers; {len(given)} of {needed}{so_far}")
+    if d.get("expires"):
+        lines.append(f"          expires {d['expires']} unless ruled on")
+    if d.get("executed_by") == "gateway":
+        lines.append("          once approved, the gateway carries it out (its connector), not the agent")
     if d.get("repeats"):
         lines.append(f"          proposed again {d['repeats']} time(s), last at {d.get('last_repeated')}; still one request")
     return "\n".join(lines)
@@ -87,7 +96,12 @@ def main() -> int:
         if response.status_code != 200:
             print(f"The gateway refused: HTTP {response.status_code} {response.text[:300]}")
             return 1
-        print(f"{response.json()['status']} by {who}: {hits[0]['action']} {hits[0]['decision_id']}")
+        ruled = response.json()
+        if ruled["status"] == "pending":
+            print(f"approval {len(ruled.get('approvals') or [])} of {ruled.get('approvals_required')} recorded for {who}: "
+                  f"{hits[0]['action']} {hits[0]['decision_id']} still needs another approver")
+        else:
+            print(f"{ruled['status']} by {who}: {hits[0]['action']} {hits[0]['decision_id']}")
         return 0
     print(f"No pending decision starting with '{args.decision_id}' is waiting for {', '.join(people)}.")
     return 1

@@ -7,6 +7,12 @@
 # scripts/autonomy.ps1 shows how often the approvers agreed. Change `mode` to
 # `enforce` when that record justifies it.
 #
+# The gateway, not the agent, raises the ticket (`execute`): a webhook POST of
+# the action's fields, signed when a secret is set, sent once per decision. It
+# starts as a dry run, which records what would be sent. To raise real tickets,
+# set AOA_ACTION_TICKETS_URL (and AOA_ACTION_TICKETS_SECRET) in .env to an
+# endpoint of your ticketing system, and `dry_run: false`.
+#
 # These values are illustrative defaults for the demo, not recommendations.
 version: 2
 
@@ -44,7 +50,20 @@ actions:
     duplicate:                                    # one ticket per owning system, however often the agent runs
       same: [system]
       within_hours: 24
-    evidence: {required: true, certified: true, reads: [hr_gold.fct_onb_task]}
+    evidence:
+      required: true
+      certified: true
+      reads: [hr_gold.fct_onb_task]
+      answers:                                    # the backlog, as its certified metric counts it
+        metrics:
+          Onboarding Backlog by System: {sys_src_cd: system}
+    escalation:
+      expires_after_hours: 72
+    execute:
+      connector: webhook
+      url: ${AOA_ACTION_TICKETS_URL}
+      secret: ${AOA_ACTION_TICKETS_SECRET}
+      dry_run: true
 
     example:
       system: ITSM
@@ -59,6 +78,19 @@ actions:
         JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
         WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE
         GROUP BY t.sys_src_cd
+      evidence_answers: {Onboarding Backlog by System: backlog}
+    example_answers:
+      backlog:
+        sql: >-
+          SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks FROM hr_gold.fct_onb_task t
+          JOIN hr_gold.dim_emp_mstr e ON e.emp_id = t.emp_id
+          WHERE e.emp_stat_cd = 'ACTIVE' AND t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE
+          GROUP BY t.sys_src_cd
+        rows:
+          - {sys_src_cd: ITSM, overdue_tasks: 5, new_hires_affected: 5, oldest_days_overdue: 103}
+          - {sys_src_cd: HRIS, overdue_tasks: 2, new_hires_affected: 2, oldest_days_overdue: 40}
+          - {sys_src_cd: LMS, overdue_tasks: 3, new_hires_affected: 3, oldest_days_overdue: 52}
+          - {sys_src_cd: IDP, overdue_tasks: 4, new_hires_affected: 4, oldest_days_overdue: 71}
     scenarios:
       - name: a backlog too large to be a slip goes to a human
         change: {overdue_tasks: 11, new_hires_affected: 11}
@@ -97,8 +129,8 @@ actions:
         repeat: 2
         after_hours: 25
         expect: AUTO_EXECUTE
-      - name: a proposal with no evidence goes to a human
-        remove: [evidence_sql]
+      - name: a proposal with no evidence goes to a human (no SQL attached, no answer cited)
+        remove: [evidence_sql, evidence_answers]
         expect: ESCALATE
         reason: cannot be audited
       - name: evidence that counts tasks which are not yet due goes to a human
@@ -117,8 +149,22 @@ actions:
         reason: due_dt < CURRENT_DATE
       - name: evidence that does not read the task table goes to a human
         change: {evidence_sql: SELECT 1}
+        answers: {backlog: {sql: SELECT 1}}
         expect: ESCALATE
         reason: does not read hr_gold.fct_onb_task
+      - name: a ticket that cites no answer goes to a human
+        remove: [evidence_answers]
+        expect: ESCALATE
+        reason: cites no answer to a certified metric
+      - name: a count that disagrees with the certified backlog goes to a human
+        certified:
+          Onboarding Backlog by System:
+            - {sys_src_cd: ITSM, overdue_tasks: 7, new_hires_affected: 6, oldest_days_overdue: 103}
+            - {sys_src_cd: HRIS, overdue_tasks: 2, new_hires_affected: 2, oldest_days_overdue: 40}
+            - {sys_src_cd: LMS, overdue_tasks: 3, new_hires_affected: 3, oldest_days_overdue: 52}
+            - {sys_src_cd: IDP, overdue_tasks: 4, new_hires_affected: 4, oldest_days_overdue: 71}
+        expect: ESCALATE
+        reason: overdue_tasks for ITSM is 5, certified 7
       - name: more new hires than tasks is refused
         change: {new_hires_affected: 9}
         expect: DENY
