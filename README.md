@@ -68,7 +68,7 @@ You can run NVIDIA Auto Ontology on its own, and you should: it drafts the gloss
 | A running stack | Write the environment file by hand, fetch sample data from a second repository, free up fixed ports | Four commands: upstream cloned at a pinned commit, every secret generated, busy ports moved | Verified on a machine with ports 3000, 5432 and 8080 taken |
 | A first ontology on a free key | Parallel model calls exhaust a free-tier key within seconds, and compilation fails | A model gate paces every call and waits instead of failing | Compilation failed, then took about 13 minutes |
 | Numbers you can stand behind | Certify a query in the interface, and find out later if the data shifted under it | KPI packs in version control: SQL, a golden value, and the wrong queries it must not be confused with | 13 KPIs and 6 traps, checked on every change with no model |
-| Agents with names and budgets | A backend that trusts a header saying who the caller is, and two roles | A gateway that verifies who is calling, keeps admin accounts out of agent traffic, and counts each identity's calls | 118 gateway tests, plus live probes |
+| Agents with names and budgets | A backend that trusts a header saying who the caller is, and two roles | A gateway that verifies who is calling, keeps admin accounts out of agent traffic, and counts each identity's calls | 128 gateway tests, plus live probes |
 | From answers to actions | Auto Ontology is read-only by design; anything that acts is yours to write and defend | Actions declared in YAML, decided by a policy engine, approved in a ledger, started in shadow mode, decided once | 3 actions and 45 checks; every limit tripped by a scenario |
 | The second workflow, and the tenth | Each new agent is a new integration and a new security review | A workflow is four files a business owner can read; the gateway does not change | The onboarding workflow was added this way after the marketing one |
 | A plan for your own platform | Work out where this sits beside your catalog and metric layer | An [adoption plan](docs/ENTERPRISE_ADOPTION.md) with a reference path for Databricks, every claim labelled | Written and labelled. Nothing has been run on Databricks |
@@ -276,7 +276,7 @@ The escalation now waits for a human. As the approver:
 .\scripts\run_agent.ps1 -Resume                                         # the agent carries out what was approved
 ```
 
-`approve.ps1` signs in to the gateway as the approver named in the workflow contract, a separate non-admin account. The gateway refuses a ruling from anyone without the approver role, and from the agent that made the proposal.
+`approve.ps1` signs in to the gateway as the approver named in the workflow contract, a separate non-admin account. The gateway refuses a ruling from anyone without the approver role, and from the agent that made the proposal. An approver may also rule while signed in to Auto Ontology, with no token; [`docs/PRODUCTION.md`](docs/PRODUCTION.md) explains how, and what is missing.
 
 Change a limit in [`policies/marketing_actions.yaml`](policies/marketing_actions.yaml) and run the agent again; the gateway reloads the file and the decision changes.
 
@@ -408,7 +408,7 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Whole stack builds and starts from nothing | Verified | `stack.ps1 destroy`, then `up`: every service healthy, both migrations pass |
 | Warehouse generation is deterministic; source role is read-only | Verified | identical results on Postgres 16 and 17 and after regeneration; a `DELETE` as the reader role is refused |
 | Certified KPIs match their golden values; traps give different answers | Verified | `verify_packs.ps1`: 13 metrics and 6 traps |
-| Gateway guardrails, evidence guards, policy engine and decision ledger | Verified | 118 tests against a fake upstream (including a request carrying two credentials; evidence with its certified filters in a comment, in another case, weakened by `OR`, or reading none of the decision's tables; a target rewritten in another case or with an invisible character; undeclared fields; a number too large to read; an unanswered restricted-data flag; a retry after a reported failure; a budget the warehouse does not confirm; an action defined in two files), plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence, and a registered API token of an administrator other than the bootstrap admin |
+| Gateway guardrails, evidence guards, policy engine and decision ledger | Verified | 128 tests against a fake upstream and, for the ledger, a real Postgres (including a request carrying two credentials; evidence with its certified filters in a comment, in another case, weakened by `OR`, or reading none of the decision's tables; a target rewritten in another case or with an invisible character; undeclared fields; a number too large to read; an unanswered restricted-data flag; a retry after a reported failure; a budget the warehouse does not confirm; an action defined in two files), plus live probes: anonymous, missing header, spoofed identity, unregistered token, write route, drifted evidence, and a registered API token of an administrator other than the bootstrap admin |
 | Action policies behave as their scenarios say | Verified | `verify_policies.ps1`: 3 actions, 3 examples and 42 scenarios; every limit tripped by at least one |
 | An agent holds only its own credential | Verified | probed from inside the `aoa-agent` container: no `.env` secrets in its environment; no `var/secrets`, registry, ledger or `policies/` on its filesystem; upstream's backend, the web app, the MCP server, the model gate and the internet unreachable; only the gateway and the warehouse's read-only role. Both agents then ran end to end from it |
 | Your own content directory, and the stack without demo data | Verified | an example content directory outside the repository passed all three verifiers on a fresh warehouse, and the marketing agent ran from it end to end through a gateway reading its policies; an empty one failed each verifier. Compose config renders with and without the demo overlay. Bootstrap recognised an already-registered source from `sources.yaml`, and stopped before registering a source with an unset secret or an unreachable host. Other warehouse types and model providers have not been run ([`docs/PRODUCTION.md`](docs/PRODUCTION.md)) |
@@ -417,6 +417,9 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Propose, decide and record through the live gateway | Verified | marketing: one `AUTO_EXECUTE` ($4,357.08, carried out, outcome recorded) and one `ESCALATE` ($29,117.01). Onboarding, in shadow mode: four `ESCALATE`, three of which policy would have allowed |
 | Approve, then carry out | Verified | one live approval: a person approved the onboarding ticket for the HR system with `approve.ps1` (decision `82f04982`), and `run_agent.ps1 -Workflow onboarding_unblocker -Resume` carried it out and recorded the outcome. A rejection was made in the 10 December rehearsal, on a second copy of the gateway with its own ledger ([`video-kit/shared/rehearsal-record/`](video-kit/shared/rehearsal-record/)); the rules (approver role, no self-approval, one ruling, proposer-only outcome) are covered by the test suite |
 | A repeated proposal is decided once | Verified | live, by running both agents again: the $4,357 shift already carried out was refused, the ticket already carried out was refused, and every proposal still waiting for a human was answered with the existing request instead of a new one. The earlier double execution is recorded in [GAPS](docs/GAPS.md) |
+| A decision ledger several gateways share, in Postgres | Verified, not the default here | live, two temporary gateways on one ledger database: the second recognised the first's decisions as repeats and read its daily total; the gateway's database account was refused `UPDATE`, `DELETE` and `TRUNCATE`. A copy of this machine's file ledger imported once, to identical records and the same scorecard. Tests in CI on a Postgres service: shared records, ordering under the lock, reconnecting. The running stack still uses the file ([`docs/PRODUCTION.md`](docs/PRODUCTION.md)) |
+| Approvers who sign in instead of holding a token | Tested, not run live | the gateway gives a signed-in person the approver role a contract names for their address, and never a role that proposes; covered by tests. Bootstrap writes the list from the contracts. No approval screen exists, and no live ruling from a session has been made |
+| Definitions checked on data that moves | Verified | on a warehouse whose spend was then halved, goldens failed and `verify_packs.ps1 -Live` passed; a frozen copy (`AOA_FIXTURE_DATABASE`) kept goldens and rehearsals passing; a renamed column failed `-Live`. `verify_ontology.ps1` on the running stack: all 13 KPIs held as certified; on a copy whose True ROAS lost its closed-won filter it failed that KPI and showed both results |
 | Scorecard and policy replay on the recorded ledger | Verified | `autonomy.ps1` on six live proposals; a candidate policy with a wider limit released one escalation and pushed another to a human through the daily count |
 | Model gate on a free key | Verified | 7 tests; live: about 200 model calls during ingest and compilation, every rate-limit refusal absorbed, none returned to upstream |
 | Catalog ingest, embeddings, PII classification | Verified | 8 tables, 64 columns, 72 embeddings; 63 of 64 columns classified, all five truly personal columns tagged (see [GAPS](docs/GAPS.md) for false positives) |
@@ -437,15 +440,15 @@ auto-ontology-accelerator/
 ├── sources.yaml                     the warehouses bootstrap registers (here: the synthetic one)
 ├── upstream.lock                    upstream commit this was built and tested against
 ├── .env.example                     every setting, documented
-├── scripts/                         setup, stack, bootstrap, init_content, verify_*, run_agent, approve, autonomy, demo, site_screenshots (PowerShell)
+├── scripts/                         setup, stack, bootstrap, init_content, verify_* (packs, policies, workflows, ontology), run_agent, approve, autonomy, demo, site_screenshots (PowerShell)
 ├── synthetic-data/                  warehouse generator (SQL) and the seed job
 ├── semantic-packs/                  certified KPI definitions with goldens and traps
 ├── policies/                        declared actions: limits, mode, approver roles, scenarios
 ├── workflows/                       one contract per agentic workflow
-├── mcp-gateway/                     guardrail gateway, policy engine and decision ledger (FastAPI), and tests
+├── mcp-gateway/                     guardrail gateway, policy engine and decision ledger (FastAPI), the ledger's Postgres schema, and tests
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          shared agent loop and the two sample workflow agents
-├── tools/                           pack, policy and workflow verifiers, approvals, autonomy report, bootstrap, site_tour_data, content-template/
+├── tools/                           pack, policy, workflow and ontology verifiers, approvals, autonomy report, bootstrap, site_tour_data, content-template/
 ├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, PRODUCTION.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
 ├── video-kit/                       captures from real runs, two video scripts, and the tools that rendered them
@@ -461,6 +464,7 @@ auto-ontology-accelerator/
 | Show URLs | `.\scripts\stack.ps1 urls` |
 | Model-call statistics (requests, 429s absorbed, time spent waiting) | `.\scripts\stack.ps1 models` |
 | Verify packs, policies, workflow contracts | `.\scripts\verify_packs.ps1` · `.\scripts\verify_policies.ps1` · `.\scripts\verify_workflows.ps1` |
+| On data that moves: check the live warehouse; check Auto Ontology still holds the certified SQL | `.\scripts\verify_packs.ps1 -Live` · `.\scripts\verify_ontology.ps1` |
 | Run a workflow's agent; carry out approved actions | `.\scripts\run_agent.ps1 -Workflow <name>` · add `-Resume` |
 | Rule on escalations as an approver | `.\scripts\approve.ps1 list` · `approve <id>` · `reject <id>` |
 | Autonomy scorecard; replay a candidate policy | `.\scripts\autonomy.ps1` · `.\scripts\autonomy.ps1 replay <folder>` |

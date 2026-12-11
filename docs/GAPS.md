@@ -50,6 +50,7 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Policy files | An action defined in two policy files was silently replaced by the later one | Fixed: neither applies; the action is reported malformed and denied. Found in a security review |
 | Secrets and supply chain | `var/secrets` kept each account's password beside its token, readable by anyone on the machine, with a stale duplicate; the tools and agent image ran as root; GitHub Actions, base images and Python packages were not pinned exactly; `GET /policy` showed every limit to every caller | Fixed: tokens only, owner-only files, passwords set once through the admin API when a token is minted; the image runs as an unprivileged user; actions pinned by commit, images by digest, packages by hash; limits shown only to approvers. Found in a security review |
 | Credentials | With two credential headers, the gateway verified one and could forward another, and a session cookie was forwarded, which upstream prefers to a token | Fixed: more than one credential is refused; only the verified one is forwarded, and cookies are dropped. Found in a security review |
+| Daily totals | The total a daily limit counts was kept in the gateway's memory: a restart set it to zero, and a second gateway kept its own | Fixed: the total is computed from the ledger on every decision, so it survives a restart and, with the Postgres ledger, is shared |
 
 ## 3. Open items
 
@@ -69,7 +70,7 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R5. Real cost budgets.** Budgets count calls. The model gate sees every model request and could attribute tokens per question, but does not yet. Token and warehouse-credit accounting need signals upstream does not expose per question today.
 
-**R6. Shared state.** Budgets, daily policy totals and identity caches are in process memory. The decision ledger is a JSON-lines file folded into the memory of one gateway process. A deployment with more than one gateway replica needs a shared store for all of these. Daily policy totals also reset when the gateway restarts, although the ledger that could rebuild them does not.
+**R6. Shared state, in part.** The decision ledger can be kept in Postgres (`AOA_LEDGER_STORE=postgres`), where several gateways share it and can only append to it, and daily policy totals are now computed from the ledger, so they are shared and survive a restart ([PRODUCTION.md](PRODUCTION.md), section 4). Still in each gateway's memory: the budgets on calls, questions and proposals (behind two gateways a caller gets each twice) and the short-lived cache of verified identities (harmless, but each gateway asks upstream separately). The Postgres ledger has run live on two temporary gateways and in the test suite; the stack here still uses the file, and no load test has been run. Every decision takes one global lock in the database, which bounds how many decisions per second all gateways together can make.
 
 **R7. Broader redaction.** Only e-mail patterns are masked at the gateway. Upstream's PII tags are not yet used to drive masking.
 
@@ -80,7 +81,8 @@ Ordered by how much each one limits what the repository can honestly claim.
 **R9. Approvals: built at the gateway, not yet connected to anything people use.** Escalations are recorded in the gateway's decision ledger. An approver with the right role rules on them through the gateway, and the agent then carries out what was approved. What is open:
 
 - *One live approval has been made, and no live rejection.* A person approved one onboarding ticket and the agent carried it out. Rejection, and the refusal of a ruling from the wrong role or from the proposer, have been exercised only in the test suite.
-- *Approvers are registered accounts with API tokens*, used through `scripts/approve.ps1`. Mapping groups from an identity provider to approver roles, and letting an approver rule from a signed-in session or a chat or ticketing tool, is not built.
+- *Approvers can sign in, but there is nothing to sign in to.* The gateway accepts a ruling from a person signed in to Auto Ontology (or through its single sign-on) whose address a contract names as an approver ([PRODUCTION.md](PRODUCTION.md), section 5), and `token: false` spares them an API token. There is no approval screen, and `approve.ps1` still uses API tokens, so a signed-in approver needs a client holding their session token. That path is covered by the test suite; a live ruling from a session has not been made. Ruling from a chat or ticketing tool is not built.
+- *Groups from an identity provider cannot become roles.* Upstream's sign-in reports an address, a name and an id, not groups, and its group list is readable only by administrators, which the gateway must never be. Roles therefore come from the contracts, by address. Mapping groups needs upstream to report them, or a directory lookup of the gateway's own.
 - *No expiry or reminders.* An escalation waits for ever.
 - *One approver is enough.* There is no rule requiring two people for larger actions.
 
@@ -94,7 +96,6 @@ Ordered by how much each one limits what the repository can honestly claim.
 - *The target is compared as text.* `duplicate.same` should name ids and codes. `CMP-1005` and `cmp-1005 ` match; two spellings of a free-text name do not.
 - *A repeat of a waiting request keeps the first proposal's numbers.* If the backlog has grown from 11 to 14 since, the approver still sees 11. The repeat itself is in the audit log, and the ledger counts how often it was asked for.
 - *A crash between authorisation and execution blocks a retry for the window.* An action that was authorised with no outcome reported counts as done. Reporting `failed` allows a retry, which a human decides.
-- *Daily totals are still counted in memory* (R6), unlike repeats, which are read from the ledger and survive a restart.
 
 **R9c. Actions are simulated.** Both sample workflows "carry out" an action by writing a line to a file. No system of record has been changed by this project.
 
@@ -102,11 +103,11 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R11. Non-Windows helper scripts.** The compose overlay and containers are platform-neutral; the convenience scripts are PowerShell only, `init_content.ps1` included. On a Linux host, `aoa-var-init` hands the `var/` directories to the containers' users (10001 and 10003), so the host user then needs `sudo` to read the secret files directly.
 
-**R13. The accelerator's own warehouse reads are PostgreSQL only.** Auto Ontology connects to any warehouse it supports, and the bootstrap registers any of them from `sources.yaml` (only PostgreSQL has been run). But three parts read a warehouse themselves, with a PostgreSQL driver: the pack verifier, the gateway's `verify` lookups, and the agents' certified-SQL mode with the workflow rehearsal. On another warehouse the verifier cannot run your packs, a `verify` field escalates every proposal that relies on it (safe, but nothing runs unattended), and agents must ask Auto Ontology. The agents' network also reaches only the stack's own Postgres. Separately, goldens are stable only on deterministic data: on a warehouse that changes daily they must be computed over a closed period or a fixture, and a check that tells drift from new data is not built. See [PRODUCTION.md](PRODUCTION.md).
+**R13. The accelerator's own warehouse reads are PostgreSQL only.** Auto Ontology connects to any warehouse it supports, and the bootstrap registers any of them from `sources.yaml` (only PostgreSQL has been run). But three parts read a warehouse themselves, with a PostgreSQL driver: the pack verifier, the gateway's `verify` lookups, and the agents' certified-SQL mode with the workflow rehearsal. On another warehouse the verifier cannot run your packs, a `verify` field escalates every proposal that relies on it (safe, but nothing runs unattended), and agents must ask Auto Ontology. The agents' network also reaches only the stack's own Postgres. On data that moves, goldens are checked on a frozen copy (`AOA_FIXTURE_DATABASE`), the live warehouse with `verify_packs.ps1 -Live` (queries run, columns, traps), and Auto Ontology's copy of each definition with `verify_ontology.ps1`; all three read PostgreSQL only, and refreshing the copy is left to you. `-Live` cannot tell a number that moved with the data from one that moved because a source table changed meaning. See [PRODUCTION.md](PRODUCTION.md).
 
 **R14. Deployment.** One machine, Docker Compose, plain HTTP on loopback. There are no Kubernetes manifests or TLS for the gateway and model gate, and the bootstrap reads secrets from `.env` rather than a secrets manager (upstream supports HashiCorp Vault for its own connection credentials). The content directory (`AOA_CONTENT_DIR`) and the optional demo data (`AOA_DEMO_DATA`) are the first steps; see [PRODUCTION.md](PRODUCTION.md).
 
-**R12. Integration tests in CI.** CI runs the gateway and model-gate tests, the pack drift check, the policy scenarios and the workflow rehearsals. Nothing in CI starts upstream or the gateway as a service, so the bootstrap, the MCP smoke test, the command-line approval tool and the agents' live path are only run by hand.
+**R12. Integration tests in CI.** CI runs the gateway and model-gate tests (the Postgres ledger's among them, on a Postgres service), the pack drift check, the policy scenarios and the workflow rehearsals. Nothing in CI starts upstream or the gateway as a service, so the bootstrap, the MCP smoke test, the command-line approval tool and the agents' live path are only run by hand.
 
 ## 4. Claims from the original research that still need checking
 

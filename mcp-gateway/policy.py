@@ -595,6 +595,36 @@ def find_repeat(
     return found[:3] if found else None
 
 
+def used_today(
+    identity: str, action: str, field: str | None, earlier: Iterable[dict[str, Any]], at: float,
+) -> tuple[float, int]:
+    """What ``identity`` has already been allowed to do alone with ``action`` on the UTC day of ``at``:
+    (sum of ``field``, count), from the record.
+
+    Counted from the decisions policy would have auto-executed, shadow mode
+    included, so that ``would_have`` stays faithful to what enforcing the same
+    policy would have done. Read from the ledger rather than kept in memory, so
+    it survives a restart and every gateway sharing the ledger sees the same total.
+    """
+    day = time.strftime("%Y-%m-%d", time.gmtime(at))
+    total, count = 0.0, 0
+    for record in earlier:
+        if record.get("action") != action or str(record.get("proposed_by", "")).lower() != identity.lower():
+            continue
+        if (record.get("would_have") or record.get("decision")) != AUTO_EXECUTE:
+            continue
+        when = epoch(record["ts"])
+        if when > at or time.strftime("%Y-%m-%d", time.gmtime(when)) != day:
+            continue
+        count += 1
+        if field:
+            try:
+                total += float((record.get("params") or {}).get(field) or 0.0)
+            except (TypeError, ValueError):
+                continue
+    return total, count
+
+
 def _say(bound: dict[str, Any], default: str, **values: Any) -> str:
     template = bound.get("message")
     if not template:
@@ -614,8 +644,6 @@ class PolicyEngine:
         self._problems: dict[str, list[str]] = {}
         self._version = "none"
         self._stamp: tuple[tuple[str, float], ...] = ()
-        # (identity, action, UTC day) -> [USD-or-unit total, count] auto-approved so far. In-memory.
-        self._daily: dict[tuple[str, str, str], list[float]] = {}
         self._lock = threading.Lock()
 
     # -- loading ------------------------------------------------------------
@@ -666,6 +694,14 @@ class PolicyEngine:
         spec = self.action(action) or {}
         return role in [str(r) for r in spec.get("approver_roles") or []]
 
+    def approver_only(self, role: str) -> bool:
+        """Whether ``role`` approves at least one action and may propose none."""
+        self._load_if_changed()
+        specs = [s for s in self._actions.values() if isinstance(s, dict)]
+        approves = any(role in [str(r) for r in s.get("approver_roles") or []] for s in specs)
+        proposes = any(role in [str(r) for r in s.get("allowed_roles") or []] for s in specs)
+        return approves and not proposes
+
     # -- evaluation ---------------------------------------------------------
     def evaluate(
         self, identity: str, role: str, action: str, params: dict[str, Any], now: float | None = None,
@@ -675,9 +711,11 @@ class PolicyEngine:
 
         ``now`` (epoch seconds) lets a replay use the original time. ``earlier``
         is what this identity has proposed before, as ledger records; without it
-        a repeat cannot be recognised. ``keys`` are fingerprints of this
-        proposal's fields, compared with those the earlier records carry.
+        a repeat cannot be recognised and nothing counts towards a daily limit.
+        ``keys`` are fingerprints of this proposal's fields, compared with those
+        the earlier records carry.
         """
+        earlier = list(earlier)
         with self._lock:
             self._load_if_changed()
             spec = self._actions.get(action)
@@ -759,10 +797,9 @@ class PolicyEngine:
                     reasons.append(reason)
                     tripped.append(kind)
 
-            day = time.strftime("%Y-%m-%d", time.gmtime(now))
-            used = self._daily.get((identity, action, day), [0.0, 0.0])
-            amount = 0.0
             total = spec.get("daily_total")
+            used = used_today(identity, action, total["field"] if total else None, earlier, at)
+            amount = 0.0
             if total:
                 amount = float(params.get(total["field"]) or 0.0)
                 if used[0] + amount > total["max"]:
@@ -787,9 +824,6 @@ class PolicyEngine:
                     ESCALATE, action, reasons, self._version,
                     escalate_to=spec.get("escalate_to"), mode=mode, tripped=tripped,
                 )
-            # Counted in shadow mode too, so `would_have` stays faithful to what
-            # enforcing the same policy would have done with the same proposals.
-            self._daily[(identity, action, day)] = [used[0] + amount, used[1] + 1]
             if mode == "shadow":
                 return Decision(
                     ESCALATE, action, [SHADOW_REASON], self._version,
@@ -914,7 +948,7 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
         seen: set[str] = set()
         tripped: set[str] = set()
         for case in cases:
-            # Fresh daily totals per scenario, and the warehouse the scenario describes.
+            # A fresh record per scenario (daily totals start at zero), and the warehouse it describes.
             engine = PolicyEngine(policy_dir, packs_dir, warehouse(case.get("warehouse") or {}))
             params = {**example, **(case.get("change") or {})}
             for gone in case.get("remove") or []:

@@ -9,7 +9,7 @@ COPY requirements.txt .
 # Every package pinned with hashes (compiled from requirements.in); pip refuses anything else.
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
-COPY app.py guardrails.py policy.py ledger.py warehouse.py ./
+COPY app.py guardrails.py policy.py ledger.py ledger_store.py warehouse.py ./
 
 # Unprivileged: the gateway needs no write access beyond its audit directory.
 RUN useradd --system --uid 10001 --home /app aoa \

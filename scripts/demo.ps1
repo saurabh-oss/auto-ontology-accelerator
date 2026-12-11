@@ -28,6 +28,9 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $stack = Join-Path $PSScriptRoot "stack.ps1"
 $ledger = Join-Path $root "var\audit\decisions.jsonl"
+. (Join-Path $PSScriptRoot "_settings.ps1")
+$store = Get-DotEnvValue $root "AOA_LEDGER_STORE"
+if (-not $store) { $store = "file" }
 $action = if ($args.Count -gt 0) { [string]$args[0] } else { "status" }
 $agent = "marketing.agent@example.com"
 
@@ -85,13 +88,20 @@ switch ($action) {
         $state = docker ps --filter "name=aoa-gateway" --format "{{.Status}}"
         if (-not $state) { $state = "not running  (start with .\scripts\stack.ps1 up)" }
         Write-Host "gateway:      $state"
-        Write-Host "ledger:       $(Get-ProposalCount) proposal(s) recorded in var\audit\decisions.jsonl"
+        if ($store -eq "postgres") {
+            Write-Host "ledger:       in Postgres (AOA_LEDGER_STORE=postgres); .\scripts\autonomy.ps1 shows what it holds"
+        } else {
+            Write-Host "ledger:       $(Get-ProposalCount) proposal(s) recorded in var\audit\decisions.jsonl"
+        }
         $secrets = Join-Path $root "var\secrets"
         $names = if (Test-Path $secrets) { (Get-ChildItem $secrets -Filter *.json | ForEach-Object { $_.BaseName }) -join ", " } else { "" }
         if (-not $names) { $names = "none  (run .\scripts\bootstrap.ps1)" }
         Write-Host "credentials:  $names"
     }
     "reset" {
+        if ($store -eq "postgres") {
+            throw "reset archives the file ledger. The Postgres ledger (AOA_LEDGER_STORE=postgres) is append-only on purpose, and this script does not empty it."
+        }
         $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
         $archive = Join-Path $root "var\archive\$stamp"
         $files = @(

@@ -17,8 +17,11 @@ proposals against a *candidate* policy and reports which escalations would have
 run unattended and how the approvers actually ruled on them - the evidence for
 widening (or tightening) a bound before anyone edits a live threshold.
 
-Storage is an append-only JSON-lines file of events, folded into memory at
-start. One gateway process; a multi-replica deployment needs a shared store.
+Storage is a sequence of append-only events, folded into memory: a JSON-lines
+file for one gateway, or PostgreSQL for several sharing one record (see
+``ledger_store``). A read-decide-write runs inside :meth:`DecisionLedger.deciding`,
+which with Postgres holds a lock every gateway respects and first folds in what
+the others wrote.
 
 Proposals are stored redacted, so an e-mail address that names a target reads
 ``[redacted-email]``. Each proposal therefore also carries ``keys``: a keyed
@@ -29,14 +32,13 @@ leaves the gateway, so the digests cannot be matched against guessed addresses.
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import secrets
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
+from ledger_store import FileStore, PostgresStore, StoreError, read_events
 from policy import AGREES, AUTO_EXECUTE, DENY, EVIDENCE_FIELD, ESCALATE, Decision, PolicyEngine, epoch, fingerprint
 from policy import stamp as _stamp
 
@@ -74,38 +76,56 @@ def view(record: dict[str, Any]) -> dict[str, Any]:
     return {**shown, "status": status, "executable": status in (AUTHORISED, APPROVED)}
 
 
-def _secret(path: Path | None) -> bytes:
-    """The key the ledger's fingerprints are made with: read from beside the ledger, or
-    created there once. Without a ledger file, one for this process only."""
-    if path is None:
-        return secrets.token_bytes(32)
-    key_file = path.with_suffix(".key")
-    try:
-        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return bytes.fromhex(key_file.read_text(encoding="ascii").strip())
-    with os.fdopen(fd, "w", encoding="ascii") as handle:
-        key = secrets.token_bytes(32)
-        handle.write(key.hex())
-    return key
+UNAVAILABLE = "The decision ledger cannot be reached, so nothing was decided or recorded."
 
 
 class DecisionLedger:
-    def __init__(self, path: str | None) -> None:
-        self._path = Path(path) if path else None
-        self._lock = threading.Lock()
+    def __init__(self, path: str | None, store: FileStore | PostgresStore | None = None) -> None:
+        """``path`` is the file ledger; ``store`` replaces it (Postgres imports ``path`` once)."""
+        self._store = store or FileStore(path)
+        self._lock = threading.RLock()
         self._records: dict[str, dict[str, Any]] = {}
-        if self._path:
+        self._secret, events = self._store.open()
+        for event in events:
+            apply(self._records, event)
+
+    @property
+    def store(self) -> str:
+        return self._store.kind
+
+    def _catch_up(self) -> None:
+        """Fold in what other gateways sharing the store have written."""
+        for event in self._store.since():
+            apply(self._records, event)
+
+    @contextmanager
+    def deciding(self) -> Iterator[None]:
+        """One read-decide-write at a time: in this process, and across every gateway
+        sharing the store. Reentrant, so the gateway can hold it around a whole
+        proposal while the writes inside take it again."""
+        with self._lock:
             try:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                self._secret = _secret(self._path)
-            except (OSError, ValueError) as exc:
-                logger.error("ledger directory or key unavailable (%s); decisions are kept in memory only", exc)
-                self._path = None
-        if not self._path:
-            self._secret = _secret(None)
-            return
-        self._records = load(self._path)
+                with self._store.exclusive():
+                    self._catch_up()
+                    yield
+            except StoreError as exc:
+                logger.error("ledger: %s", exc)
+                if self._store.kind == "postgres":
+                    # A write may have failed after memory was updated: read the record again.
+                    self._store.rewind()
+                    self._records = {}
+                    try:
+                        self._catch_up()
+                    except StoreError:
+                        pass
+                raise LedgerError(503, "ledger_unavailable", UNAVAILABLE) from exc
+
+    def _read(self) -> None:
+        try:
+            self._catch_up()
+        except StoreError as exc:
+            logger.error("ledger: %s", exc)
+            raise LedgerError(503, "ledger_unavailable", UNAVAILABLE) from exc
 
     def keys(self, params: dict[str, Any]) -> dict[str, str]:
         """Fingerprints of a proposal's fields, computed before redaction (see the module notes)."""
@@ -114,18 +134,13 @@ class DecisionLedger:
 
     # -- writes -------------------------------------------------------------
     def _append(self, event: dict[str, Any]) -> None:
+        """Write first, then fold in: a write that fails leaves memory as it was."""
+        self._store.append(event)
         apply(self._records, event)
-        if not self._path:
-            return
-        try:
-            with self._path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(event, separators=(",", ":"), default=str) + "\n")
-        except OSError as exc:
-            logger.error("ledger write failed: %s", exc)
 
     def propose(self, decision: Decision, identity: str, role: str, params: dict[str, Any],
                 keys: dict[str, str] | None = None) -> dict[str, Any]:
-        with self._lock:
+        with self.deciding():
             self._append({
                 "event": "proposed", "ts": _stamp(), "decision_id": decision.decision_id,
                 "proposed_by": identity, "role": role, "action": decision.action, "params": params,
@@ -138,13 +153,13 @@ class DecisionLedger:
 
     def repeated(self, decision_id: str) -> dict[str, Any]:
         """Note that an open decision was proposed again. No new decision is made."""
-        with self._lock:
+        with self.deciding():
             record = self._require(decision_id)
             self._append({"event": "repeated", "ts": _stamp(), "decision_id": decision_id})
             return view(record)
 
     def resolve(self, decision_id: str, by: str, verdict: str, note: str) -> dict[str, Any]:
-        with self._lock:
+        with self.deciding():
             record = self._require(decision_id)
             if record["decision"] != ESCALATE:
                 raise LedgerError(409, "not_escalated", "Only an escalated decision can be approved or rejected.")
@@ -155,7 +170,7 @@ class DecisionLedger:
             return view(record)
 
     def outcome(self, decision_id: str, by: str, status: str, detail: str) -> dict[str, Any]:
-        with self._lock:
+        with self.deciding():
             record = self._require(decision_id)
             if record.get("outcome"):
                 raise LedgerError(409, "outcome_recorded", "An outcome has already been recorded for this decision.")
@@ -177,16 +192,19 @@ class DecisionLedger:
 
     def get(self, decision_id: str) -> dict[str, Any]:
         with self._lock:
+            self._read()
             return view(self._require(decision_id))
 
     def records(self, visible: Callable[[dict[str, Any]], bool], status: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
+            self._read()
             found = [view(r) for r in self._records.values() if visible(r)]
         return [r for r in found if status in (None, "", "all") or r["status"] == status]
 
     def earlier(self, identity: str, action: str) -> list[dict[str, Any]]:
         """What ``identity`` has proposed for ``action`` before, as stored, fingerprints included."""
         with self._lock:
+            self._read()
             return [dict(r) for r in self._records.values()
                     if r["action"] == action and str(r["proposed_by"]).lower() == identity.lower()]
 
@@ -208,16 +226,19 @@ def apply(records: dict[str, dict[str, Any]], event: dict[str, Any]) -> None:
 
 
 def load(path: Path) -> dict[str, dict[str, Any]]:
+    """The records in a file ledger."""
     records: dict[str, dict[str, Any]] = {}
-    if not path.exists():
-        return records
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            apply(records, json.loads(line))
-        except ValueError:
-            logger.error("ledger %s line %d is not JSON; skipped", path, number)
+    for event in read_events(path):
+        apply(records, event)
+    return records
+
+
+def load_store(store: FileStore | PostgresStore) -> dict[str, dict[str, Any]]:
+    """The records in any store, read without writing anything."""
+    records: dict[str, dict[str, Any]] = {}
+    events = store.since() if isinstance(store, PostgresStore) else read_events(store.path) if store.path else []
+    for event in events:
+        apply(records, event)
     return records
 
 

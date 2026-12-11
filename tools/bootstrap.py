@@ -42,6 +42,8 @@ SECRETS_DIR = ROOT / "var" / "secrets"
 # container is given (scripts/run_agent.ps1). Approvers get none.
 CREDENTIALS_DIR = ROOT / "var" / "credentials"
 REGISTRY = ROOT / "var" / "registry" / "agent-registry.json"
+# Approvers who may rule by signing in (OAuth or single sign-on through Auto Ontology).
+SIGN_IN_ROLES = ROOT / "var" / "registry" / "people.json"
 # Packs, policies, workflows, agents and sources.yaml: the repository's worked example
 # unless AOA_CONTENT points at your own (see docs/PRODUCTION.md).
 CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
@@ -79,16 +81,23 @@ def sign_in(c: httpx.Client, email: str, password: str) -> bool:
     return c.post("/api/auth/sign-in/email", json={"email": email, "password": password}).status_code == 200
 
 
-def contract_identities() -> list[dict[str, str]]:
-    """Every agent and approver the workflow contracts name, with its gateway role."""
-    found: dict[str, dict[str, str]] = {}
+def contract_identities() -> list[dict[str, Any]]:
+    """Every agent and approver the workflow contracts name, with its gateway role.
+
+    ``token`` says whether the identity needs an account and API token made here:
+    always for agents; for approvers unless the contract says ``token: false``
+    (a person who only ever signs in, whose account single sign-on creates).
+    """
+    found: dict[str, dict[str, Any]] = {}
     for path in sorted((CONTENT / "workflows").glob("*.yaml")):
         spec = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        people = [{**spec["agent"], "name": f"{spec['title']} agent", "kind": "agent"}]
-        people += [{**a, "name": f"{spec['title']} approver", "kind": "approver"} for a in spec.get("approvers") or []]
+        people = [{**spec["agent"], "name": f"{spec['title']} agent", "kind": "agent", "token": True}]
+        people += [{**a, "name": f"{spec['title']} approver", "kind": "approver", "token": a.get("token", True) is not False}
+                   for a in spec.get("approvers") or []]
         for person in people:
             known = found.setdefault(person["identity"], {"identity": person["identity"], "role": person["role"],
-                                                          "name": person["name"], "kind": person["kind"]})
+                                                          "name": person["name"], "kind": person["kind"], "token": False})
+            known["token"] = known["token"] or person["token"]
             if known["kind"] != person["kind"]:
                 raise SystemExit(f"bootstrap: {person['identity']} is both an agent and an approver in workflows/")
             if known["role"] != person["role"]:
@@ -181,20 +190,42 @@ def retire_legacy(legacy: Path, email: str, token: str) -> None:
         say(f"warning: var/secrets/{legacy.name} holds another token for {email}; revoke it in the app and delete the file")
 
 
+def write_shared(path: Path, data: dict[str, Any]) -> None:
+    """Replace a file the gateway reads in one step, so it never sees half of one. Holds no secret."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = path.with_name(path.name + ".tmp")
+    staging.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.chmod(staging, 0o644)
+    os.replace(staging, path)
+
+
 def register_with_gateway(admin: httpx.Client) -> None:
-    """Provision every identity the contracts name and tell the gateway its role."""
+    """Provision every identity the contracts name and tell the gateway its role.
+
+    Agents and token approvers: an account and API token, registered by the
+    token's fingerprint. Every approver, as well: may rule by signing in as the
+    address the contract names (var/registry/people.json).
+    """
     entries: dict[str, dict[str, str]] = {}
+    sign_in: dict[str, dict[str, str]] = {}
     CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
     for person in contract_identities():
+        if person["kind"] == "approver":
+            sign_in[person["identity"].lower()] = {"role": person["role"]}
+        if not person["token"]:
+            say(f"{person['identity']} approves by signing in only (token: false): no account or token made here")
+            continue
         token = ensure_identity(admin, person["identity"], person["name"])
         entries[hashlib.sha256(token.encode("utf-8")).hexdigest()] = {"identity": person["identity"], "role": person["role"]}
         if person["kind"] == "agent":
             write_private(CREDENTIALS_DIR / (person["identity"].split("@")[0] + ".json"),
                           {"email": person["identity"], "token": token})
-    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
-    REGISTRY.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+    write_shared(REGISTRY, entries)
+    write_shared(SIGN_IN_ROLES, sign_in)
     for entry in entries.values():
         say(f"registered {entry['identity']} with the gateway as role '{entry['role']}'")
+    for email, entry in sign_in.items():
+        say(f"{email} may also rule by signing in, as role '{entry['role']}'")
 
 
 _ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)\}")

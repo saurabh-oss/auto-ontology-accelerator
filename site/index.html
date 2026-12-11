@@ -58,7 +58,7 @@
       <ul class="stats" aria-label="Project facts">
         <li><b data-count="13">13</b><span>certified KPIs, each with a golden value</span></li>
         <li><b data-count="45">45</b><span>policy checks; every limit is exercised</span></li>
-        <li><b data-count="125">125</b><span>automated tests, no model needed</span></li>
+        <li><b data-count="135">135</b><span>automated tests, no model needed</span></li>
         <li><b data-count="0">0</b><span>upstream files modified</span></li>
       </ul>
     </div>
@@ -329,7 +329,7 @@
           <h4>Agents with names and budgets</h4>
           <p class="road-without"><b>On your own</b> A backend that trusts a header saying who the caller is, and two roles: admin and viewer.</p>
           <p class="road-with"><b>Here</b> A gateway that verifies who is calling, never lets an admin account carry agent traffic, and counts each identity's calls.</p>
-          <p class="road-proof">118 gateway tests · anonymous, spoofed and admin callers refused in live probes</p>
+          <p class="road-proof">128 gateway tests · anonymous, spoofed and admin callers refused in live probes</p>
         </div>
       </li>
       <li class="road-stop">
@@ -832,6 +832,8 @@ notepad .env
           <li>Proposals, shadow decisions and outcomes recorded in the ledger, and a candidate policy replayed against them</li>
           <li>A person approved an escalation and the agent carried it out</li>
           <li>Running an agent twice does nothing twice: a repeat is answered with the earlier decision</li>
+          <li>Two gateways sharing one decision ledger in Postgres, which they can only add to</li>
+          <li>Definitions checked on data that moves: goldens on a frozen copy, the live warehouse, and the SQL Auto Ontology holds</li>
           <li>Both <a href="#usecases">use cases on this page</a> run from start to finish, and their output shown as captured</li>
         </ul>
       </div>
@@ -841,10 +843,10 @@ notepad .env
           <li>Every query runs as one read-only role: no per-user row security yet</li>
           <li>Models paraphrase: a time window can drift where filters cannot. Seen in a live run: 2.26 where the certified figure is 4.05</li>
           <li>A live chat answer was fluent and incomplete: it left out the one campaign over its budget cap</li>
-          <li>Budgets count calls, not tokens; counters and the ledger live in one process</li>
+          <li>Budgets count calls, not tokens, and each gateway keeps its own</li>
           <li>Redaction covers e-mail patterns only</li>
           <li>Desktop MCP clients not yet tried against the gateway</li>
-          <li>Actions are simulated, and approvers use a command line</li>
+          <li>Actions are simulated. Approvers use a command line; signing in is accepted, but there is no approval screen</li>
           <li>A repeat is recognised per agent, by comparing ids as text</li>
           <li>The autonomy record holds a handful of sample proposals, not weeks of real ones</li>
         </ul>

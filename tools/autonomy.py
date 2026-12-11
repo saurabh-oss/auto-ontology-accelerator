@@ -11,7 +11,8 @@
         have run unattended and how the approvers actually ruled on them: the
         evidence for widening a bound, or the reason not to.
 
-Reads var/audit/decisions.jsonl, which the gateway writes. Needs no running stack.
+Reads the ledger the gateway writes: var/audit/decisions.jsonl, or the Postgres
+ledger when AOA_LEDGER_STORE=postgres. Needs no running gateway.
 
 Run through the tools container:  .\\scripts\\autonomy.ps1 [replay <dir>]
 """
@@ -28,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTENT = Path(os.environ.get("AOA_CONTENT") or ROOT)
 sys.path.insert(0, str(ROOT / "mcp-gateway"))
 
-from ledger import load, replay, scorecard  # noqa: E402
+from ledger import load, load_store, replay, scorecard  # noqa: E402
+from ledger_store import PostgresStore, StoreError  # noqa: E402
 
 LEDGER = ROOT / "var" / "audit" / "decisions.jsonl"
 
@@ -91,9 +93,18 @@ def main() -> int:
     r.add_argument("--policies", required=True, help="directory holding the candidate policy files")
     args = parser.parse_args()
 
-    records = list(load(Path(args.ledger)).values())
+    if (os.environ.get("AOA_LEDGER_STORE") or "file").lower() == "postgres":
+        where = "the Postgres ledger"
+        try:
+            records = list(load_store(PostgresStore.from_env()).values())
+        except StoreError as exc:
+            print(f"Cannot read {where}: {exc}")
+            return 1
+    else:
+        where = args.ledger
+        records = list(load(Path(args.ledger)).values())
     if not records:
-        print(f"No decisions recorded yet in {args.ledger}. Run an agent first.")
+        print(f"No decisions recorded yet in {where}. Run an agent first.")
         return 0
     if args.command == "scorecard":
         return show_scorecard(records, args.json)

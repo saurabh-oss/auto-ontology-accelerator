@@ -142,6 +142,29 @@ services:
       auto-ontology-frontend:
         condition: service_started
 
+  # One-shot: the decision ledger's database, tables and append-only role, for
+  # AOA_LEDGER_STORE=postgres. Runs with the server's admin password, which the
+  # gateway never gets. Skips itself when AOA_LEDGER_PASSWORD is empty.
+  aoa-ledger-init:
+    image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    container_name: aoa-ledger-init
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AOA_LEDGER_HOST: ${AOA_LEDGER_HOST:-postgres}
+      AOA_LEDGER_DATABASE: ${AOA_LEDGER_DATABASE:-aoa_ledger}
+      AOA_LEDGER_USER: ${AOA_LEDGER_USER:-aoa_ledger}
+      AOA_LEDGER_PASSWORD: ${AOA_LEDGER_PASSWORD:-}
+    volumes:
+      - ../../mcp-gateway/sql:/ledger:ro
+    entrypoint: ["bash", "/ledger/ledger_init.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # One-shot, before anything writes under var/: gives each directory to the
   # unprivileged user that writes it (tools and agents run as 10003, the gateway
   # as 10001), and closes the secret directories to everyone else. The only step
@@ -268,7 +291,17 @@ services:
       AOA_AUDIT_LOG: /var/log/aoa/audit.jsonl
       # Proposals, human rulings and outcomes. Read by scripts/autonomy.ps1.
       AOA_DECISION_LEDGER: /var/log/aoa/decisions.jsonl
+      # file: the line above, one gateway. postgres: a shared, append-only record
+      # (the file above is imported into it once, on first start).
+      AOA_LEDGER_STORE: ${AOA_LEDGER_STORE:-file}
+      AOA_LEDGER_HOST: ${AOA_LEDGER_HOST:-postgres}
+      AOA_LEDGER_PORT: ${AOA_LEDGER_PORT:-5432}
+      AOA_LEDGER_DATABASE: ${AOA_LEDGER_DATABASE:-aoa_ledger}
+      AOA_LEDGER_USER: ${AOA_LEDGER_USER:-aoa_ledger}
+      AOA_LEDGER_PASSWORD: ${AOA_LEDGER_PASSWORD:-}
       AOA_AGENT_REGISTRY: /var/lib/aoa/agent-registry.json
+      # Approvers named in the contracts, who may rule by signing in. Also bootstrap's.
+      AOA_SIGN_IN_ROLES: /var/lib/aoa/people.json
       AOA_PACKS_DIR: /packs
     volumes:
       - ${AOA_CONTENT_DIR:-../..}/policies:/policies:ro
@@ -280,6 +313,8 @@ services:
       - ../../var/registry:/var/lib/aoa:ro
     depends_on:
       aoa-var-init:
+        condition: service_completed_successfully
+      aoa-ledger-init:
         condition: service_completed_successfully
       auto-ontology-mcp:
         condition: service_started

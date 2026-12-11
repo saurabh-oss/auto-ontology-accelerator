@@ -4,13 +4,15 @@ This repository ships with a worked example: a synthetic warehouse, two KPI pack
 
 The status has not changed: this is a proof of concept that runs on one machine with Docker Compose. What this page describes is implemented and has been run, unless a sentence says otherwise. The list of what is still needed before production is at the end, and in [GAPS.md](GAPS.md).
 
-## Three settings
+## The settings
 
 | Setting in `.env` | Default | What it changes |
 | --- | --- | --- |
 | `AOA_CONTENT_DIR` | empty: this repository | Where packs, policies, workflows, agent modules and `sources.yaml` are read from |
 | `AOA_DEMO_DATA` | `true` | `false` leaves out the synthetic warehouse (`docker-compose.demo.yml`) |
 | `AOA_MODEL_UPSTREAM`, `AOA_MODEL_UPSTREAM_RETRIEVAL` | build.nvidia.com | Where the model gate sends model calls |
+| `AOA_FIXTURE_DATABASE` | empty | A frozen copy of your warehouse that goldens and rehearsals are checked on (section 2) |
+| `AOA_LEDGER_STORE` | `file` | `postgres` keeps the decision ledger in a database that several gateways share (section 4) |
 
 ## 1. Keep your content apart from the code
 
@@ -87,7 +89,17 @@ The agents' network is internal and reaches only the gateway and the stack's own
 
 ### Golden values on data that moves
 
-The synthetic warehouse is deterministic, so its goldens are stable. Real data changes every day, and a golden computed on Monday fails on Tuesday. Compute goldens over a closed period (last fiscal quarter) or a frozen fixture schema. A check that tells real drift from new data is not built (see the list at the end).
+The synthetic warehouse is deterministic, so its goldens are stable. Real data changes every day, and a golden computed on Monday fails on Tuesday. Three checks divide the work:
+
+| Check | Reads | Catches |
+| --- | --- | --- |
+| `verify_packs.ps1` with `AOA_FIXTURE_DATABASE` set in `.env` | A frozen copy of your warehouse on the same server, readable by the reader role | A definition that no longer gives its golden value. The workflow rehearsal (`verify_workflows.ps1`) reads the same copy |
+| `verify_packs.ps1 -Live` | The live warehouse | A certified query that no longer runs, or returns other columns than its golden names; a trap that now gives the certified answer. Goldens are not compared |
+| `verify_ontology.ps1` | Auto Ontology and the live warehouse | A certified KPI whose SQL attribute in Auto Ontology is missing or is not the certified SQL (edited in the web UI, or a pack changed after the bootstrap registered it). It runs both queries and says whether today's numbers differ, and who last changed the attribute |
+
+Refresh the fixture copy when you mean to, and record new goldens on it with `.\scripts\verify_packs.ps1 -Write`. A list of exceptions (campaigns over their cap) may rightly be empty on live data; `-Live` reads its columns from the query, not from its rows. The bootstrap never overwrites an attribute that exists, so to repair one that `verify_ontology.ps1` reports, delete it in the web UI and run `.\scripts\bootstrap.ps1`.
+
+**Verified here:** on a fresh synthetic warehouse with every spend row then halved, the goldens failed five KPIs, `-Live` passed, and a frozen copy made before the change kept both the goldens and the rehearsal passing. After a spend column was renamed, `-Live` failed every KPI that reads it. Against the running stack, `verify_ontology.ps1` reported all 13 KPIs as held; pointed at a content copy whose True ROAS had lost its closed-won filter, it failed that KPI and showed both results (3.4273 from the attribute Auto Ontology holds, 4.8744 from the copy's SQL), and a change of white space alone passed.
 
 ## 3. Choose the model provider
 
@@ -99,14 +111,51 @@ During compilation, column names and sampled values from your tables go into pro
 
 **Not run here:** only build.nvidia.com has been used. Other providers are expected to work from how the gate forwards requests, not from a test.
 
+## 4. Keep the decision ledger in Postgres
+
+By default the decision ledger is a file, `var/audit/decisions.jsonl`, that one gateway writes. Set `AOA_LEDGER_STORE=postgres` in `.env` and restart (`.\scripts\stack.ps1 up`) to keep it in a database instead:
+
+- **Several gateways share it.** Each recognises a proposal another has decided, sees the same queue of escalations, and counts the same daily totals. Daily totals are computed from the ledger, with either store, so they also survive a restart.
+- **The gateway can only add to it.** Its account (`aoa_ledger`) may read and insert; updating, deleting, truncating and dropping are refused by the database. Writes are serialised with an advisory lock, so every gateway reads events in the order they were committed.
+- **The file is imported once.** On first start with an empty table, the gateway imports `decisions.jsonl` and its key (`decisions.key`, which fingerprints targets). The file is not changed and is no longer written.
+- **If the database is unreachable, nothing is decided.** Proposals and rulings are refused with `ledger_unavailable` until it is back; the gateway reconnects by itself.
+
+`setup.ps1` generates `AOA_LEDGER_PASSWORD` (it adds the setting to an existing `.env`, and reports only its name). The one-shot `aoa-ledger-init` service then creates the database, its two tables and the account in the stack's Postgres, using the server's admin password, which the gateway never gets. To keep the ledger on another server, set `AOA_LEDGER_HOST` (and `AOA_LEDGER_PORT`, `AOA_LEDGER_DATABASE`, `AOA_LEDGER_USER` if they differ), create the account (login, no other rights) and the database yourself, and run [`mcp-gateway/sql/ledger_schema.sql`](../mcp-gateway/sql/ledger_schema.sql) in it as an administrator of that server: `psql -d aoa_ledger -v role=aoa_ledger -f ledger_schema.sql`.
+
+`.\scripts\autonomy.ps1` reads whichever store is set. `.\scripts\demo.ps1 reset` refuses to run on the Postgres ledger: it is append-only on purpose.
+
+**Verified here:** in the test suite against a real Postgres (in CI as well): two ledgers share records, a write without the lock is shown to lose order, the account is refused every change but insert, the file is imported once, and a ledger reconnects after its connection is killed; two gateways on one database recognise each other's repeats, rulings and daily totals and write no file. Live, two temporary gateways on a database of their own in the stack's Postgres served the marketing agent: through the first, one shift ran unattended ($4,075.47) and one was escalated ($29,117.01), with the daily total read from the ledger; through the second, the same proposals were recognised as decided and as already waiting. The gateway's account was then refused `UPDATE`, `DELETE` and `TRUNCATE` on that database. A copy of this machine's file ledger (11 events, 6 decisions) imported into a fresh database as identical records, once, and `autonomy.ps1` printed the same scorecard from either store. The running stack still uses the file.
+
+Budgets on calls and questions, and the cache of verified identities, are still kept in each gateway's memory: behind two gateways, a caller gets each budget twice. That is open item R6 in [GAPS.md](GAPS.md).
+
+## 5. Let approvers sign in
+
+An approver named in a workflow contract can rule by signing in to Auto Ontology, instead of holding an API token. Upstream's sign-in is its own accounts, or single sign-on that you configure under its **Settings → Single Sign-On** (not run by this project). The gateway asks upstream who a session belongs to; it learns an e-mail address and nothing about groups. So the role comes from the contracts: the bootstrap writes each approver's address and role to `var/registry/people.json`, and the gateway reads that file again when it changes.
+
+```yaml
+approvers:
+  - identity: ops.approver@example.com
+    role: marketing_ops_approver
+    token: false          # rules by signing in only: no account or API token is made for them
+```
+
+Without `token: false` the bootstrap also creates the account and token that `approve.ps1` uses, as before. With it, the person needs an account in Auto Ontology (or single sign-on) with that address; an administrator account is refused, as everywhere.
+
+The file can only give a signed-in person a role that approves some action and proposes none, so a person signing in can never act as an agent. A role that proposes is ignored with a warning, and an unreadable file gives nobody a role. `verify_workflows.ps1` fails a contract whose approver role also proposes.
+
+A signed-in approver rules through the gateway's REST routes with their session token (`Authorization: Bearer`): `GET /decisions?status=pending`, `GET /policy`, `POST /decisions/<id>/resolve`. **There is no approval screen yet**, and `approve.ps1` still signs in with an API token, so today a person who signs in needs a client that holds their session token. Groups from your identity provider cannot be mapped to roles: upstream's sign-in does not report groups, its group list is readable only by administrators, and the gateway holds no administrator credential.
+
+**Verified here:** in the test suite: a signed-in approver listed in the file sees the queue, reads the limits and rules, and is recorded by address and role; a listed address with an agent's role and an unlisted address are both refused as approvers, and so is everyone when the file is unreadable. The bootstrap wrote `people.json` with both contracts' approvers. A live ruling from a signed-in session has not been made.
+
 ## What is not ready for production
 
 | Need | State | Open item |
 | --- | --- | --- |
 | Pack verifier and `verify` lookups for Databricks, Snowflake, BigQuery and others | **To build:** PostgreSQL only | [GAPS](GAPS.md) R13 |
-| Drift check for goldens on data that changes daily | **To build** | R13 |
-| Approvers who sign in with your identity provider; groups mapped to approver roles | **To build:** approvers are registered accounts with API tokens | R9 |
-| Ledger, budgets and daily totals in a shared store, for more than one gateway | **To build:** a file and process memory | R6 |
+| Drift checks for goldens on data that changes daily | **Built:** a fixture copy for goldens, `-Live` for the live warehouse, `verify_ontology.ps1` for Auto Ontology (section 2). PostgreSQL only | R13 |
+| Approvers who sign in | **Built at the gateway**, by e-mail from the contracts (section 5). No approval screen; groups cannot be mapped to roles; no live ruling made from a session yet | R9 |
+| Ledger and daily totals shared by more than one gateway | **Built:** `AOA_LEDGER_STORE=postgres` (section 4). Not yet the default here | R6 |
+| Call budgets and identity caches shared by more than one gateway | **To build:** each gateway's memory | R6 |
 | Per-person data access | **In upstream** for Databricks only; not run through the gateway | R2 |
 | Kubernetes deployment and TLS for the gateway and model gate | **To build:** Docker Compose on one machine, plain HTTP on loopback | R14 |
 | Helper scripts for Linux and macOS | **To build:** PowerShell only; the containers are platform-neutral | R11 |

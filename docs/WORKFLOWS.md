@@ -117,6 +117,8 @@ Rules the gateway enforces on the ledger:
 
 In this repository the approver is a person at a command line (`scripts\approve.ps1`), and "carry out" writes a line to a file. Both are stand-ins. See [what to replace](#what-to-replace-for-real-use).
 
+An approver can also rule while signed in to Auto Ontology, without an API token: the bootstrap lists each contract's approvers by e-mail address in `var/registry/people.json`, and the gateway gives a signed-in person on that list their role, provided the role approves some action and proposes none. Add `token: false` to an approver in the contract and the bootstrap makes them no account or token. There is no approval screen yet; see [PRODUCTION.md](PRODUCTION.md), section 5.
+
 ## Declaring an action
 
 An action is declared in a policy file. There is no code to write in the gateway. This is the whole of the people-operations action, without its scenarios:
@@ -245,7 +247,7 @@ The folders below are this repository's, which hold the worked example. For your
 3. **Declare the action.** Add it to a file in `policies/` with the owner: fields, limits, what makes two proposals the same (`duplicate`), approver roles, an example and scenarios. Start with `mode: shadow`. Run `scripts\verify_policies.ps1`.
 4. **Write the agent.** A module in `agents/` that defines the items in the table below. The shared loop in [`agents/runtime.py`](../agents/runtime.py) does the rest: identity, evidence, proposing, carrying out, reporting outcomes, resuming after approval.
 5. **Write the contract.** A file in `workflows/` naming the agent and approver identities, the KPIs, the actions and the rehearsal. Run `scripts\verify_workflows.ps1`.
-6. **Provision identities.** `scripts\bootstrap.ps1` reads the contracts, creates a non-admin account for every identity that does not exist, and registers each with the gateway under its role.
+6. **Provision identities.** `scripts\bootstrap.ps1` reads the contracts, creates a non-admin account for every identity that does not exist, and registers each with the gateway under its role. Approvers are also listed by address for signing in; one marked `token: false` gets no account or token. `verify_workflows` fails a contract whose approver role also proposes.
 7. **Run in shadow.** `scripts\run_agent.ps1 -Workflow <name>`. Approvers rule with `scripts\approve.ps1`. The agent carries out approved actions with `-Resume`.
 8. **Widen on evidence.** Read `scripts\autonomy.ps1`. Replay a candidate policy. Change `mode` or a limit through a reviewed change to the policy file.
 
@@ -295,10 +297,9 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 | In this repository | Replace with | State |
 | --- | --- | --- |
 | "Carry out" writes a line to `var/agent/executed_actions.jsonl` | A call to the system of record's own API, made only for a decision the ledger reports as `executable` | To build |
-| Approvers use `scripts\approve.ps1` | Your approval tool (chat, ticketing, a small web page) calling `/decisions/{id}/resolve` as the signed-in approver | To build |
-| Approver roles come from the gateway's registry file | Groups from your identity provider mapped to approver roles | To build |
-| The ledger is a JSON-lines file read by one gateway process | A shared database, so several gateway replicas see the same record | To build |
-| Daily caps are counted in memory | The same shared store | To build |
+| Approvers use `scripts\approve.ps1` | Your approval tool (chat, ticketing, a small web page) calling `/decisions/{id}/resolve` as the signed-in approver | The gateway accepts signed-in approvers (tested); the tool is to build |
+| Approver roles come from the contracts, by e-mail address | Groups from your identity provider mapped to approver roles | Needs upstream to report groups; it does not |
+| The ledger is a JSON-lines file read by one gateway process | `AOA_LEDGER_STORE=postgres`: a database several gateways share and can only append to; daily caps are computed from it | Built and run with two gateways; not the default here |
 
 ### How this relates to other tools
 
@@ -312,5 +313,5 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 - `evidence_sql` is supplied by the agent. An honest agent sends the SQL its answer came from. The check catches drift, not a dishonest agent.
 - Answers from a model vary between runs. The rehearsal uses certified SQL for that reason, so it tests the logic and the policy, not the model.
 - A repeat is recognised per agent identity and by comparing the declared target fields as text. A repeat of a waiting request keeps the first proposal's numbers (GAPS, R9d).
-- One gateway process holds the ledger and the daily counters.
+- With the file ledger, one gateway process holds the record; use the Postgres ledger for more than one. Call budgets are per gateway either way.
 - Both worked actions are simulated. Nothing here has changed a real system.

@@ -19,7 +19,7 @@ flowchart TB
     gw["Guardrail gateway<br/>identity · budget · surface · redaction · policy · ledger · audit"]
     pol[("policies/*.yaml<br/>declared actions + scenarios")]
     wf[("workflows/*.yaml<br/>contracts")]
-    led[("Decision ledger<br/>var/audit/decisions.jsonl")]
+    led[("Decision ledger<br/>decisions.jsonl, or Postgres")]
     packs[("semantic-packs/*.yaml<br/>certified KPI SQL + goldens")]
     seed["aoa-seed job<br/>(demo data only)"]
   end
@@ -74,6 +74,7 @@ The identity that matters is the one upstream Auto Ontology has verified, never 
 | Caller | Credential | How the gateway establishes identity |
 | --- | --- | --- |
 | Person in an MCP client | OAuth token from signing in to Auto Ontology | Asks Auto Ontology's UserInfo endpoint on each new token (cached 60 s); the sign-in must grant the `email` scope |
+| Approver who signs in | The same OAuth token | As above; the role comes from `var/registry/people.json`, which the bootstrap writes from the contracts' `approvers:` by e-mail address, and only if that role approves some action and proposes none. Anyone else signed in has the role `interactive` |
 | Headless agent, or an approver using the command-line tool | Auto Ontology API token | Token fingerprint must be in the gateway's agent registry, which binds it to a named identity and policy role; token liveness is checked upstream |
 
 For both, the gateway then asks upstream whether the credential belongs to an administrator: it reads `GET /api/configurations/pii-detection`, which upstream allows administrators only, with the caller's own credential. `200` means an administrator, `403` any other account, `401` a credential that is not valid; anything else is refused, because the role could not be confirmed.
@@ -91,6 +92,8 @@ The gateway strips the client's `x-auto-ontology-user-id` and any `x-agent-*` he
 Every container of this project's own runs as an unprivileged user: the gateway as 10001, the model gate as 10002, the tools and agents as 10003. A one-shot `aoa-var-init` step, the only one that runs as root (no network, only the capabilities `chown` needs), gives each `var/` directory to the user that writes it and closes `var/secrets` and `var/credentials` to everyone else. Those hold only API tokens, never passwords: when a token has to be minted, bootstrap gives the account a one-time password through upstream's admin API, uses it once and forgets it.
 
 Agents run in their own container, `aoa-agent`, not in the operator's tools container. It sits on an internal network whose only other members are the gateway and Postgres, so it cannot reach upstream's backend (which trusts the identity header), the model provider or the internet. It gets no `.env`: its only secrets are its own API token, mounted read-only by `scripts/run_agent.ps1` from `var/credentials/`, and the warehouse's read-only password. Its code, contracts and packs are read-only, and it cannot see the decision ledger, the audit log, the agent registry, `policies/` or anyone else's token. So an agent that has been talked into misbehaving still has only one way to act: a proposal the gateway decides.
+
+Why signed-in roles come from the contracts: upstream's UserInfo reports an address, a name and an id, not groups, and its group list is readable only by administrators. So the gateway cannot learn a person's groups without an administrator credential, which it must never hold. A role from the file can approve and never propose, so a mistaken or tampered entry can at worst let someone rule, and every ruling is recorded by address and role.
 
 Why API tokens need a registry: upstream resolves an API token to its owner's full permissions and offers no endpoint that tells a proxy who that owner is. Requiring registration means an agent can only ever act as the low-privilege account that was created for it.
 
@@ -178,16 +181,18 @@ Registering certified SQL as SQL attributes is necessary but, measured here, not
 
 A pack is the certified definition of each KPI as complete SQL, plus the value it must produce on the synthetic warehouse and the plausible-but-wrong queries it exists to prevent. `scripts/verify_packs.ps1` runs all three without any model. `scripts/bootstrap.ps1` registers the same SQL with Auto Ontology as SQL attributes so that agents retrieve it rather than compose their own.
 
+Three checks follow a definition once it leaves the repository. On a warehouse that changes, the goldens are checked on a frozen copy (`AOA_FIXTURE_DATABASE`). `verify_packs.ps1 -Live` checks the live warehouse without goldens: every certified query runs and returns the columns its golden names, and every trap still differs. `verify_ontology.ps1` (`tools/ontology.py`) compares each certified KPI with the SQL attribute Auto Ontology holds, which someone may have edited in the web UI. When they differ, it runs both and reports whether today's numbers differ.
+
 The warehouse is generated to make the wrong queries tempting: spend and conversions join on a shared key at different grains (fan-out), every deal is stored under two attribution models (double counting), pipeline rows carry forecast revenue, "overdue" is not a stored status, and terminated employees still have training rows.
 
 ### Known limits of the current build
 
-- Budget counters and the policy engine's daily totals are in memory, in one process. They reset on restart and are not shared between replicas.
+- Budget counters are in memory, in each gateway process. They reset on restart and are not shared between replicas. Daily policy totals are computed from the decision ledger, so they survive a restart and, with the Postgres ledger, are shared.
 - Budgets count calls, not tokens or warehouse cost. Upstream does not report token usage per question.
 - Redaction covers e-mail addresses only, by pattern. Names and other identifiers pass through.
-- The registry's role vocabulary (`marketing_agent`, `people_ops_approver`, `interactive` and so on) is the gateway's own; upstream has only `admin` and `viewer`. Approvers are registered accounts with an API token, not people signed in through an identity provider.
-- The decision ledger is a file read by one gateway process.
-- Action execution is simulated. Approvals are made from the command line; there is no approval UI.
+- The registry's role vocabulary (`marketing_agent`, `people_ops_approver`, `interactive` and so on) is the gateway's own; upstream has only `admin` and `viewer`. Approvers named in a contract may rule with an API token or by signing in; the mapping is by e-mail address, not by identity-provider group.
+- The decision ledger is a file read by one gateway process, or, with `AOA_LEDGER_STORE=postgres`, a database that several gateways share and can only append to. Every decision takes one global lock in that database.
+- Action execution is simulated. Approvals are made from the command line, or by a client holding a signed-in approver's session; there is no approval UI.
 - A repeated proposal is recognised per agent identity, by comparing the declared target fields after normalisation. Two different spellings of one thing that normalisation does not join (`CMP-1005` and `CMP1005`) are still two targets.
 - The evidence check reads the SQL, not its result, and the evidence SQL is supplied by the agent. It catches a dropped or diluted certified filter and evidence that does not read the decision's tables, not a reworded time window or SQL that was not the source of the numbers.
 
@@ -214,9 +219,9 @@ The risk to design against is two semantic layers that each define "ROAS". The r
 | Synthetic Postgres warehouse | Auto Ontology connector to the real engine (upstream lists Databricks, Snowflake, BigQuery, Trino and others) |
 | One `aoa_reader` role for every query | Per-user execution against the source so row and column rules apply to the asking user. Upstream has SSO federation hooks per connection; this needs validating per engine |
 | API-token registry file | Workload identities issued by the organization's identity provider |
-| In-memory budgets | Shared store; ideally real cost signals from the model gateway and the warehouse |
+| In-memory call budgets | Shared store; ideally real cost signals from the model gateway and the warehouse |
 | Approvals from the command line | The organization's approval tool, calling the gateway's `/decisions` routes as the signed-in approver |
-| Decision ledger in a file | A shared database, also holding the daily caps |
+| Decision ledger in a file | The Postgres ledger (built: `AOA_LEDGER_STORE=postgres`), on a managed database with backups |
 | Simulated action | Action tools wrapping the system of record's own API |
 
 ### Analytics versus actions

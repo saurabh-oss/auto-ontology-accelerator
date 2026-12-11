@@ -20,6 +20,15 @@ jobs:
   gateway:
     name: Gateway guardrail tests
     runs-on: ubuntu-latest
+    # For the decision ledger's Postgres store (tests/test_ledger_postgres.py).
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_PASSWORD: ci-only-postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -28,6 +37,9 @@ jobs:
       - run: pip install -r mcp-gateway/requirements-dev.txt
       - run: pytest -q
         working-directory: mcp-gateway
+        env:
+          AOA_TEST_PG_HOST: 127.0.0.1
+          AOA_TEST_PG_PASSWORD: ci-only-postgres
 
   model-gate:
     name: Model gate tests

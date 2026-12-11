@@ -123,7 +123,7 @@ Pick one domain with a clear owner and five to ten metrics people argue about. M
 4. **Choose where model calls go.** During compilation, column names and sampled values from your tables are included in prompts. Send them only to an endpoint you are allowed to send that data to: a self-hosted NIM, or a hosted endpoint covered by your agreements. Set it with `AOA_MODEL_UPSTREAM` in `.env`. Upstream also has settings that reduce what is scanned (distinct-value scanning, and `PREVENT_SEMANTIC_FK_DB_QUERIES`).
 5. **Compile, then review.** Switch on semantic compilation. Have the domain owner read every generated term and description and certify the ones that are right. Expect corrections: in this project's run, the PII classifier tagged budget caps and task statuses as personal data.
 6. **Write the KPI pack.** One entry per metric, in Databricks SQL, following pattern A or B. Add the trap queries your analysts already know about. Add a `guard` for every filter that must always apply.
-7. **Pin the golden values to data that does not move.** The synthetic warehouse is deterministic, which is why its goldens are stable. Production data changes daily. Compute each golden over a closed period, such as last fiscal quarter, or over a frozen fixture schema.
+7. **Pin the golden values to data that does not move.** The synthetic warehouse is deterministic, which is why its goldens are stable. Production data changes daily. Compute each golden over a frozen copy (`AOA_FIXTURE_DATABASE`), and check the live warehouse with `verify_packs.ps1 -Live` (queries run, columns and traps hold) and Auto Ontology's copy of each definition with `verify_ontology.ps1`. **Verified here** on PostgreSQL; see [PRODUCTION.md](PRODUCTION.md). On Databricks all three need the connection option in the next step.
 8. **Run the verifier against Databricks.** **To build:** `tools/packs.py` connects with a PostgreSQL driver today. It needs a Databricks connection option. The comparison logic does not change.
 9. **Put the gateway in front** and give pilot users non-admin accounts.
 
@@ -137,7 +137,7 @@ In the pilot every query runs as one service principal, so every user sees what 
 2. **Run queries as the signed-in person.** Upstream's Databricks connection has an option, "Authenticate as signed-in user". With it on, the user's SSO token is exchanged for a short-lived Databricks token, and the query runs with that person's own Unity Catalog grants, row filters and column masks. This needs a federation policy in the Databricks account that trusts your identity provider. If the exchange fails, the request is refused; it does not fall back to the shared credential. **In upstream.** At the pinned commit, Databricks is the only connector with this option.
 3. **Decide how unattended agents get access.** An agent authenticates with an API token and has no SSO token to exchange. Once any connection uses per-person access, upstream's code refuses every question that arrives without one. So an agent needs either a token from your identity provider for its own service identity, or a separate Auto Ontology deployment whose connection runs as a service principal with exactly the Unity Catalog grants that agent is entitled to. Neither has been tried. **To build and test.**
 4. **Carry the sign-in through the gateway.** The gateway verifies the caller against upstream today. Whether it passes through everything per-person access needs has not been tested. **To build and test.**
-5. **Move gateway state out of memory.** Budgets and daily policy totals live in the gateway process (R6 in [GAPS.md](GAPS.md)). More than one gateway replica needs a shared store.
+5. **Move gateway state out of memory.** Daily policy totals are computed from the decision ledger, which can be kept in Postgres and shared by several gateways (`AOA_LEDGER_STORE=postgres`). **Verified here** with two gateways. Call budgets are still kept in each gateway's memory (R6 in [GAPS.md](GAPS.md)). **To build.**
 
 **Done when** two users with different Unity Catalog grants ask the same question and each sees only their own rows, and the audit log shows who asked.
 
@@ -150,9 +150,9 @@ Until now everything is read-only. This phase lets an agent propose a change in 
 1. **Declare one action** in [`policies/`](../policies/), with the finance or operations owner: its fields, the limits inside which it may run alone, who may approve an exception, and scenarios that prove each limit. Set `mode: shadow`, so every proposal goes to a human while the gateway records what it would have allowed. **Verified here** for two sample actions.
 2. **Write the workflow contract** in [`workflows/`](../workflows/) and rehearse it. On your platform the rehearsal needs a dataset with known incidents; this repository's rehearsal runs on its synthetic warehouse. **Verified here** on PostgreSQL only.
 3. **Connect the real action.** The sample agents' "execution" is a line written to a file. Replace it with a call to the real system, made only for a decision the gateway's ledger reports as executable. **To build.**
-4. **Give approvers a place to rule.** The gateway holds escalations in its decision ledger and enforces who may approve. Here approvers use a command-line script. Connect the approval tool your teams already use to the gateway's `/decisions` routes, and map identity-provider groups to approver roles (R9). **To build.**
+4. **Give approvers a place to rule.** The gateway holds escalations in its decision ledger and enforces who may approve. An approver named in a contract may rule while signed in to Auto Ontology, by e-mail address, with no API token; this is **verified here** in the test suite, not yet from a live session. Here approvers use a command-line script that holds an API token. Connecting the approval tool your teams already use to the gateway's `/decisions` routes is **to build**. Mapping identity-provider groups to approver roles needs upstream to report groups, which it does not (R9).
 5. **Keep the evidence rule.** Require evidence SQL with every proposal, and keep the guards. They caught a dropped filter in this project that would have overstated ROAS as 5.53 instead of 4.05.
-6. **Move the ledger to a shared store** before running more than one gateway (R6). **To build.**
+6. **Move the ledger to a shared store** before running more than one gateway: `AOA_LEDGER_STORE=postgres`, in which the gateway can only append. **Verified here** with two gateways and an import of the file ledger (R6).
 
 **Done when** a month of proposals has run in shadow mode, the scorecard shows how often approvers agreed with policy, and the owner has replayed the limits they intend to enforce against that record.
 
@@ -197,14 +197,14 @@ Ordered by when the plan above needs it.
 | # | Work item | Needed in | Open item |
 | --- | --- | --- | --- |
 | 1 | Pack verifier that can connect to Databricks, Snowflake or BigQuery | Phase 1 | R13 |
-| 2 | Live drift check for goldens on data that changes daily, and `verify` lookups beyond PostgreSQL. (Bootstrap no longer assumes the synthetic warehouse: it registers what `sources.yaml` lists, **verified here** with PostgreSQL) | Phase 1 | R13 |
+| 2 | `verify` lookups and drift checks beyond PostgreSQL. (Drift checks for data that moves, a fixture copy, `-Live` and `verify_ontology.ps1`, and registration from `sources.yaml` are **verified here** with PostgreSQL) | Phase 1 | R13 |
 | 3 | Test of pattern A: a pack entry that calls a metric view or semantic view | Phase 1 | R4 |
 | 4 | Pack generation from an Ossie file | Phase 1, pattern C | R4 |
 | 5 | Guards for time windows and grain, not only required filters | Phase 1 | R1 |
 | 6 | Per-person access through the gateway; a separate path for agents | Phase 2 | R2 |
-| 7 | Shared store for budgets and daily totals | Phase 2 | R6 |
+| 7 | Shared store for call budgets (daily totals and the ledger are shared, **verified here**) | Phase 2 | R6 |
 | 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |
-| 9 | Approval tool and identity-provider groups connected to the gateway's decision ledger; ledger in a shared store; real action connectors | Phase 3 | R6, R9, R9c |
+| 9 | Approval tool connected to the gateway's decision ledger (signed-in approvers are accepted, **verified here** in tests); identity-provider groups as approver roles; real action connectors | Phase 3 | R9, R9c |
 | 10 | Kubernetes manifests, tracing, cost budgets, integration tests | Phase 4 | R5, R10, R12 |
 
 Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number.

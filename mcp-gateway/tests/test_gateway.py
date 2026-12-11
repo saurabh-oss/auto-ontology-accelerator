@@ -39,6 +39,9 @@ OAUTH_USERS = {
     "oauth-second-admin": {"sub": "user-admin-2", "email": "data.lead@example.com"},
     "oauth-no-email": {"sub": "user-anon"},
     "oauth-flaky": {"sub": "user-flaky", "email": "flaky@example.com"},
+    # Signed-in people listed in the sign-in roles file (see the gateway fixture).
+    "oauth-olga": {"sub": "user-olga", "email": "Olga.Ops@example.com"},
+    "oauth-rogue": {"sub": "user-rogue", "email": "rogue@example.com"},
 }
 ADMIN_SESSIONS = {"oauth-admin", "oauth-second-admin"}
 
@@ -197,6 +200,13 @@ def gateway(tmp_path: Path):
             token_fingerprint(OTHER_AGENT_TOKEN): {"identity": "other.agent@example.com", "role": "marketing_agent"},
             token_fingerprint(ADMIN_API_TOKEN): {"identity": "data.lead@example.com", "role": "marketing_agent"},
         }), encoding="utf-8")
+        people = tmp_path / "people.json"
+        if not people.exists():
+            people.write_text(json.dumps({
+                "olga.ops@example.com": {"role": "marketing_ops_approver"},
+                # A proposing role: never honoured for a signed-in person.
+                "rogue@example.com": {"role": "marketing_agent"},
+            }), encoding="utf-8")
         packs = tmp_path / "packs"
         packs.mkdir(exist_ok=True)
         (packs / "marketing.yaml").write_text(PACK_GUARDS, encoding="utf-8")
@@ -207,7 +217,7 @@ def gateway(tmp_path: Path):
             blocked_identities={"admin@example.com"}, budget_window_s=3600, max_tool_calls=5, max_questions=2,
             redact_pii=True, allowed_tools=set(), policy_dir=str(policy_dir),
             audit_log=str(tmp_path / "audit.jsonl"), agent_registry=str(registry),
-            decision_ledger=str(tmp_path / "decisions.jsonl"),
+            decision_ledger=str(tmp_path / "decisions.jsonl"), sign_in_roles=str(people),
         )
         lookup = overrides.pop("lookup", None)
         values.update(overrides)
@@ -479,6 +489,21 @@ def test_policy_daily_total_escalates_once_exhausted(gateway):
     assert client.post("/policy/evaluate", json=second, headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
     third = client.post("/policy/evaluate", json=shift(shift_amount_usd=1000.0, target_campaign="CMP-1003"), headers=AGENT).json()
     assert third["decision"] == "ESCALATE" and "daily limit" in third["reasons"][0]
+
+
+def test_policy_daily_total_survives_a_restart(gateway):
+    # Daily totals are read from the ledger, not kept in memory: a restarted gateway
+    # (a new app on the same ledger) still knows what ran unattended today.
+    first, _, _ = gateway()
+    for target in ("CMP-1001", "CMP-1002"):
+        made = first.post("/policy/evaluate", json=shift(shift_amount_usd=4000.0, target_campaign=target), headers=AGENT)
+        assert made.json()["decision"] == "AUTO_EXECUTE"
+    restarted, _, _ = gateway()
+    third = restarted.post("/policy/evaluate", json=shift(shift_amount_usd=1000.0, target_campaign="CMP-1003"), headers=AGENT)
+    assert third.json()["decision"] == "ESCALATE" and "daily limit" in third.json()["reasons"][0]
+    # Another identity has its own total.
+    other = restarted.post("/policy/evaluate", json=shift(shift_amount_usd=1000.0, target_campaign="CMP-1003"), headers=OTHER_AGENT)
+    assert other.json()["decision"] == "AUTO_EXECUTE"
 
 
 @pytest.mark.parametrize(
@@ -834,6 +859,43 @@ def test_one_identity_holding_both_roles_still_cannot_approve_its_own_proposal(g
     both = {"x-api-key": APPROVER_TOKEN, "x-auto-ontology-user-id": "marketing.agent@example.com"}
     refused = client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers=both)
     assert refused.status_code == 403 and refused.json()["error"] == "self_approval"
+
+
+OLGA = {"authorization": "Bearer oauth-olga", "x-auto-ontology-user-id": "olga.ops@example.com"}
+ROGUE = {"authorization": "Bearer oauth-rogue", "x-auto-ontology-user-id": "rogue@example.com"}
+
+
+def test_a_signed_in_approver_named_in_the_contracts_rules_without_an_api_token(gateway, tmp_path):
+    client, _, audit = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    # Signed in (OAuth or single sign-on through Auto Ontology), listed by e-mail as an approver.
+    queue = client.get("/decisions?status=pending", headers=OLGA).json()["decisions"]
+    assert [d["decision_id"] for d in queue] == [did]
+    assert "auto_execute" in client.get("/policy", headers=OLGA).json()["actions"]["campaign_budget_shift"]
+    ruled = client.post(f"/decisions/{did}/resolve", json={"verdict": "approve", "note": "fine"}, headers=OLGA)
+    assert ruled.status_code == 200 and ruled.json()["resolution"]["by"] == "Olga.Ops@example.com"
+    assert '"role":"marketing_ops_approver"' in audit.read_text() and "Olga.Ops@example.com" in audit.read_text()
+    assert client.post(f"/decisions/{did}/outcome", json={"status": "executed"}, headers=AGENT).status_code == 200
+
+
+def test_signing_in_never_grants_a_role_that_proposes(gateway):
+    client, _, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    # Listed with an agent's role: ignored, so neither an agent nor an approver.
+    made = client.post("/policy/evaluate", json=shift(), headers=ROGUE).json()
+    assert made["decision"] == "DENY" and "Role 'interactive' may not propose" in made["reasons"][0]
+    refused = client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers=ROGUE)
+    assert refused.status_code == 403 and refused.json()["error"] == "not_an_approver"
+    # Not listed at all: an ordinary signed-in user.
+    assert client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers=ANA).json()["error"] == "not_an_approver"
+
+
+def test_an_unreadable_sign_in_roles_file_grants_nothing(gateway, tmp_path):
+    (tmp_path / "people.json").write_text("{not json", encoding="utf-8")
+    client, _, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    refused = client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers=OLGA)
+    assert refused.status_code == 403 and refused.json()["error"] == "not_an_approver"
 
 
 def test_decisions_are_visible_only_to_their_proposer_and_approvers(gateway):

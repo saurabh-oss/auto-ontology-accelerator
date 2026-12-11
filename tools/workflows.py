@@ -6,7 +6,8 @@ Two checks per contract:
               declared in policies/, are well formed, and may be proposed by the
               agent's role; someone it names may approve each of them; nobody is
               both the proposer and an approver
-  rehearsal   on the synthetic warehouse, where the incidents are planted, the
+  rehearsal   on the synthetic warehouse (or AOA_FIXTURE_DATABASE, a frozen
+              copy of yours with known incidents), where the incidents are planted, the
               agent's own logic must propose exactly the actions the contract
               lists, and the gateway's own policy engine must decide each as
               stated. Evidence is the certified SQL, so no model is involved.
@@ -71,6 +72,10 @@ def consistency(spec: dict[str, Any]) -> list[str]:
             problems.append(f"role '{agent.get('role')}' may not propose '{action}'")
         if not any(engine.may_approve(str(a.get("role")), action) for a in approvers):
             problems.append(f"nobody named in the contract may approve '{action}'")
+    for approver in approvers:
+        # Approvers may also rule by signing in, and a signed-in person only ever gets a role that approves.
+        if not engine.approver_only(str(approver.get("role"))):
+            problems.append(f"approver role '{approver.get('role')}' must approve some action and propose none")
     for step in spec.get("rehearsal") or []:
         if step.get("action") not in (spec.get("actions") or []):
             problems.append(f"rehearsal step '{step.get('name')}' uses an action the contract does not list")
@@ -87,6 +92,9 @@ def matches(params: dict[str, Any], wanted: dict[str, Any]) -> bool:
 
 def rehearse(spec: dict[str, Any]) -> list[tuple[bool, str, str]]:
     """Run the agent's logic on certified evidence and decide each proposal. Returns (ok, name, detail)."""
+    # The rehearsal's expectations rest on known incidents, so it reads the fixture when there is one.
+    if os.environ.get("AOA_FIXTURE_DATABASE"):
+        os.environ["AOA_DW_DATABASE"] = os.environ["AOA_FIXTURE_DATABASE"]
     import runtime
 
     module_path = CONTENT / spec["agent"]["module"]

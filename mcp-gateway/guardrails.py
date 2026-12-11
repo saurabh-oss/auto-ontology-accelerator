@@ -19,7 +19,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -117,6 +117,47 @@ class AgentRegistry:
             self._mtime = mtime
 
 
+class SignInRoles:
+    """Approvers who rule by signing in, by e-mail address.
+
+    Upstream's sign-in (its own accounts, or single sign-on through it) tells the
+    gateway who a person is, but not what they may approve: upstream has two
+    roles, and its groups are readable by administrators only. So the approvers
+    named in the workflow contracts are listed here, by the address they sign in
+    with. File format (written by scripts/bootstrap.ps1)::
+
+        {"ops.approver@example.com": {"role": "marketing_ops_approver"}}
+
+    A role from this file is only ever honoured if it approves some action and
+    proposes none (see :meth:`IdentityResolver`): a signed-in person can be made
+    an approver here, never an agent.
+    """
+
+    def __init__(self, path: str | None) -> None:
+        self._path = Path(path) if path else None
+        self._mtime = 0.0
+        self._roles: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def role_for(self, email: str) -> str | None:
+        if self._path:
+            try:
+                mtime = self._path.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            if mtime != self._mtime:
+                with self._lock:
+                    try:
+                        data = json.loads(self._path.read_text(encoding="utf-8")) if mtime else {}
+                        self._roles = {str(k).strip().lower(): str(v.get("role") or "") for k, v in data.items()
+                                       if isinstance(v, dict)}
+                    except (OSError, ValueError, AttributeError) as exc:
+                        logger.error("sign-in roles %s unreadable (%s); signed-in people approve nothing", self._path, exc)
+                        self._roles = {}
+                    self._mtime = mtime
+        return self._roles.get(email.strip().lower()) or None
+
+
 class IdentityResolver:
     """Turns the credential on a request into a verified :class:`Caller`."""
 
@@ -128,6 +169,8 @@ class IdentityResolver:
         blocked: set[str],
         enforce_header: bool,
         cache_ttl_s: float = 60.0,
+        people: SignInRoles | None = None,
+        approver_only: Callable[[str], bool] = lambda role: False,
     ) -> None:
         self._client = client
         self._api_url = api_url.rstrip("/")
@@ -136,6 +179,9 @@ class IdentityResolver:
         self._enforce_header = enforce_header
         self._ttl = cache_ttl_s
         self._cache: dict[str, tuple[float, Caller]] = {}
+        self._people = people
+        # Whether a role approves some action and proposes none (asked of the live policy).
+        self._approver_only = approver_only
 
     @staticmethod
     def extract_token(headers: Any) -> str | None:
@@ -236,7 +282,17 @@ class IdentityResolver:
         if status == 401:
             raise GuardrailError(401, "session_rejected", "The signed-in session is no longer valid. Sign in again.", True)
         self._refuse_admin(status)
-        return Caller(email, str(info["sub"]), "oauth", "interactive", token)
+        return Caller(email, str(info["sub"]), "oauth", self._signed_in_role(email), token)
+
+    def _signed_in_role(self, email: str) -> str:
+        """An approver role for a person the contracts name; otherwise ``interactive``."""
+        role = self._people.role_for(email) if self._people else None
+        if not role:
+            return "interactive"
+        if not self._approver_only(role):
+            logger.warning("sign-in role %r for %s ignored: it is not a role that only approves", role, email)
+            return "interactive"
+        return role
 
     @staticmethod
     def _refuse_admin(status: int) -> None:
@@ -397,6 +453,10 @@ class Settings:
     packs_dir: str | None = None
     decision_ledger: str | None = None
     max_proposals: int = 60
+    # "file" (decision_ledger, one gateway) or "postgres" (AOA_LEDGER_*, shared).
+    ledger_store: str = "file"
+    # Approvers who rule by signing in: e-mail -> role (see SignInRoles).
+    sign_in_roles: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -422,4 +482,6 @@ class Settings:
             packs_dir=env("AOA_PACKS_DIR") or None,
             decision_ledger=env("AOA_DECISION_LEDGER") or None,
             max_proposals=int(env("AOA_MAX_PROPOSALS_PER_WINDOW") or 60),
+            ledger_store=(env("AOA_LEDGER_STORE") or "file").strip().lower(),
+            sign_in_roles=env("AOA_SIGN_IN_ROLES") or None,
         )

@@ -9,7 +9,9 @@
   3. Creates .env from .env.example: generates every secret and moves any host
      port that is already in use to a free one.
 
-  Safe to re-run: an existing .env is left alone unless -Force is given.
+  Safe to re-run: an existing .env is kept unless -Force is given. Settings
+  added to .env.example since it was made are appended to it (secrets
+  generated); nothing already in it is changed.
 
 .PARAMETER Force
   Regenerate .env even if it exists. Your model key is carried over; passwords
@@ -88,7 +90,22 @@ if ($current -ne $pin) {
 
 # 3. .env ------------------------------------------------------------------------
 if ((Test-Path ".env") -and -not $Force) {
-    Write-Step ".env already exists - leaving it untouched (use -Force to regenerate)"
+    $have = @{}
+    Get-Content ".env" | ForEach-Object { if ($_ -match '^([A-Z0-9_]+)=') { $have[$Matches[1]] = $true } }
+    $added = @()
+    Get-Content ".env.example" | ForEach-Object {
+        if ($_ -match '^([A-Z0-9_]+)=(.*)$' -and -not $have.ContainsKey($Matches[1])) {
+            $value = if ($Matches[2] -eq "GENERATED") { New-Secret 28 } else { $Matches[2] }
+            $added += "$($Matches[1])=$value"
+        }
+    }
+    if ($added.Count -gt 0) {
+        $text = "`n# Added by setup.ps1 from a newer .env.example`n" + ($added -join "`n") + "`n"
+        [System.IO.File]::AppendAllText((Join-Path $root ".env"), $text, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Step ".env kept; added $($added.Count) new setting(s): $(($added | ForEach-Object { $_.Split('=')[0] }) -join ', ')"
+    } else {
+        Write-Step ".env already exists and is complete - leaving it untouched (use -Force to regenerate)"
+    }
 } else {
     $keepKey = $null
     if (Test-Path ".env") {
@@ -114,6 +131,7 @@ if ((Test-Path ".env") -and -not $Force) {
         AUTH_SECRET                  = New-Secret 48
         PGADMIN_PASSWORD             = New-Secret 20
         AOA_DW_READER_PASSWORD       = New-Secret 28
+        AOA_LEDGER_PASSWORD          = New-Secret 28
     }
     if ($keepKey) { $values["DEFAULT_MODELS_API_KEY"] = $keepKey }
 

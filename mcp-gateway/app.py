@@ -45,9 +45,11 @@ from guardrails import (
     IdentityResolver,
     LineRedactor,
     Settings,
+    SignInRoles,
     redact,
 )
 from ledger import DecisionLedger, LedgerError
+from ledger_store import open_store
 from policy import ESCALATE, EVIDENCE_FIELD, Lookup, PolicyEngine
 from warehouse import WarehouseLookup
 
@@ -106,19 +108,23 @@ def create_app(
             follow_redirects=False,
         )
         app.state.client = client
+        app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir, warehouse)
         app.state.identity = IdentityResolver(
             client, cfg.upstream_api_url, AgentRegistry(cfg.agent_registry),
             cfg.blocked_identities, cfg.enforce_identity_header,
+            # Signed-in people named as approvers get their role, if it only approves.
+            people=SignInRoles(cfg.sign_in_roles), approver_only=app.state.policy.approver_only,
         )
         app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions)
         # Proposals are metered apart from tool calls: each one is written to the ledger.
         app.state.proposals = BudgetLedger(cfg.budget_window_s, cfg.max_proposals, cfg.max_proposals)
-        app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir, warehouse)
         app.state.audit = AuditLog(cfg.audit_log)
-        app.state.ledger = DecisionLedger(cfg.decision_ledger)
+        # A ledger that cannot be opened stops the gateway: deciding without a record is not an option.
+        app.state.ledger = DecisionLedger(cfg.decision_ledger, open_store(cfg.ledger_store, cfg.decision_ledger))
         logger.info(
-            "gateway up: mcp=%s api=%s enforce_identity_header=%s redact_pii=%s",
+            "gateway up: mcp=%s api=%s enforce_identity_header=%s redact_pii=%s ledger=%s",
             cfg.upstream_mcp_url, cfg.upstream_api_url, cfg.enforce_identity_header, cfg.redact_pii,
+            app.state.ledger.store,
         )
         try:
             yield
@@ -226,6 +232,7 @@ def create_app(
                 "max_proposals": cfg.max_proposals,
             },
             "policy_version": app.state.policy.version,
+            "ledger": app.state.ledger.store,
         }
 
     @app.get("/ready")
@@ -400,31 +407,41 @@ def create_app(
             )
         params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
         action = payload["action"][:200]
+        ledger = app.state.ledger
+
+        def decide() -> tuple[Any, dict[str, Any], Any]:
+            # One read-decide-write: no other proposal (in this gateway, or in another
+            # sharing the ledger) is decided between reading the record and writing to it.
+            with ledger.deciding():
+                # What this identity has proposed before, so a repeat is recognised and
+                # daily limits count. The ledger is the memory: it survives a restart
+                # and an agent cannot edit it.
+                earlier = ledger.earlier(caller.identity, action)
+                # Only declared fields are kept: the engine refuses a proposal carrying
+                # others, and nothing undeclared reaches the ledger or the audit log.
+                declared = set((app.state.policy.action(action) or {}).get("fields") or {}) | {EVIDENCE_FIELD}
+                kept = {k: v for k, v in params.items() if k in declared}
+                keys = ledger.keys(kept)
+                made = app.state.policy.evaluate(caller.identity, caller.role, action, params, earlier=earlier, keys=keys)
+                # Recorded so an approver can see what was proposed; evidence SQL may
+                # quote literals, so it goes through the same redaction as responses.
+                # So do the reasons kept on record, which may quote a target. The caller
+                # is answered with its own values.
+                shown = json.loads(redact(json.dumps(kept, default=str).encode()).decode())
+                kept_on_record = dataclasses.replace(made, reasons=[redact(r.encode()).decode() for r in made.reasons])
+                if made.repeat_of and made.decision == ESCALATE:
+                    # The first request is still open: answer with it instead of queueing a second one.
+                    made.decision_id = made.repeat_of
+                    ledger.repeated(made.repeat_of)
+                else:
+                    ledger.propose(kept_on_record, caller.identity, caller.role, shown, keys)
+                return made, shown, kept_on_record
+
         try:
-            # What this identity has proposed before, so a repeat is recognised. The
-            # ledger is the memory: it survives a restart and an agent cannot edit it.
-            earlier = app.state.ledger.earlier(caller.identity, action)
-            # Only declared fields are kept: the engine refuses a proposal carrying
-            # others, and nothing undeclared reaches the ledger or the audit log.
-            declared = set((app.state.policy.action(action) or {}).get("fields") or {}) | {EVIDENCE_FIELD}
-            kept = {k: v for k, v in params.items() if k in declared}
-            keys = app.state.ledger.keys(kept)
-            # In a worker thread: a verified field means a warehouse query.
-            decision = await run_in_threadpool(
-                app.state.policy.evaluate, caller.identity, caller.role, action, params, earlier=earlier, keys=keys,
-            )
-            # Recorded so an approver can see what was proposed; evidence SQL may
-            # quote literals, so it goes through the same redaction as responses.
-            # So do the reasons kept on record, which may quote a target. The caller
-            # is answered with its own values.
-            recorded = json.loads(redact(json.dumps(kept, default=str).encode()).decode())
-            on_record = dataclasses.replace(decision, reasons=[redact(r.encode()).decode() for r in decision.reasons])
-            if decision.repeat_of and decision.decision == ESCALATE:
-                # The first request is still open: answer with it instead of queueing a second one.
-                decision.decision_id = decision.repeat_of
-                app.state.ledger.repeated(decision.repeat_of)
-            else:
-                app.state.ledger.propose(on_record, caller.identity, caller.role, recorded, keys)
+            # In a worker thread: a verified field means a warehouse query, and the ledger may be a database.
+            decision, recorded, on_record = await run_in_threadpool(decide)
+        except LedgerError as err:
+            return refuse(request, as_guardrail(err), "/policy/evaluate", caller)
         except Exception:   # noqa: BLE001 - a proposal the engine cannot decide is refused, and audited
             logger.exception("policy evaluation failed (request %s)", request.state.request_id)
             return refuse(
@@ -462,7 +479,12 @@ def create_app(
             caller = await app.state.identity.resolve(request.headers)
         except GuardrailError as err:
             return refuse(request, err, "/decisions")
-        found = app.state.ledger.records(lambda r: may_see(caller, r), request.query_params.get("status"))
+        try:
+            found = await run_in_threadpool(
+                app.state.ledger.records, lambda r: may_see(caller, r), request.query_params.get("status"),
+            )
+        except LedgerError as err:
+            return refuse(request, as_guardrail(err), "/decisions", caller)
         return JSONResponse({"decisions": found})
 
     @app.get("/decisions/{decision_id}")
@@ -470,7 +492,7 @@ def create_app(
         caller: Caller | None = None
         try:
             caller = await app.state.identity.resolve(request.headers)
-            record = app.state.ledger.get(decision_id)
+            record = await run_in_threadpool(app.state.ledger.get, decision_id)
             if not may_see(caller, record):
                 raise GuardrailError(403, "not_your_decision", "You neither proposed this action nor may approve it.")
         except (GuardrailError, LedgerError) as err:
@@ -488,13 +510,13 @@ def create_app(
             verdict = {"approve": "approved", "reject": "rejected"}.get(str(body.get("verdict")))
             if verdict is None:
                 raise GuardrailError(400, "bad_request", 'Body must be JSON: {"verdict": "approve" | "reject", "note": "..."}.')
-            record = app.state.ledger.get(decision_id)
+            record = await run_in_threadpool(app.state.ledger.get, decision_id)
             if not app.state.policy.may_approve(caller.role, record["action"]):
                 raise GuardrailError(403, "not_an_approver", f"Role '{caller.role}' may not rule on '{record['action']}'.")
             if record["proposed_by"].lower() == caller.identity.lower():
                 raise GuardrailError(403, "self_approval", "The identity that proposed an action may not approve it.")
             note = json.loads(redact(json.dumps(str(body.get("note") or "")).encode()).decode())
-            record = app.state.ledger.resolve(decision_id, caller.identity, verdict, note)
+            record = await run_in_threadpool(app.state.ledger.resolve, decision_id, caller.identity, verdict, note)
         except (GuardrailError, LedgerError) as err:
             return refuse(request, as_guardrail(err), route, caller)
         app.state.audit.write(
@@ -514,11 +536,11 @@ def create_app(
             status = str(body.get("status"))
             if status not in ("executed", "failed"):
                 raise GuardrailError(400, "bad_request", 'Body must be JSON: {"status": "executed" | "failed", "detail": "..."}.')
-            record = app.state.ledger.get(decision_id)
+            record = await run_in_threadpool(app.state.ledger.get, decision_id)
             if record["proposed_by"].lower() != caller.identity.lower():
                 raise GuardrailError(403, "not_your_decision", "Only the identity that proposed an action may report its outcome.")
             detail = json.loads(redact(json.dumps(str(body.get("detail") or "")).encode()).decode())
-            record = app.state.ledger.outcome(decision_id, caller.identity, status, detail)
+            record = await run_in_threadpool(app.state.ledger.outcome, decision_id, caller.identity, status, detail)
         except (GuardrailError, LedgerError) as err:
             return refuse(request, as_guardrail(err), route, caller)
         app.state.audit.write(
