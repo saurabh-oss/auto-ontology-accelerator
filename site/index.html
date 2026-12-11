@@ -838,7 +838,8 @@ notepad .env
           <li>Both <a href="#usecases">use cases on this page</a> run from start to finish, and their output shown as captured</li>
           <li>Deployed on a Kubernetes test cluster beside NVIDIA's chart: TLS, network policies, two gateway replicas, the same decisions as on one machine</li>
           <li>An end-to-end test on Kubernetes: install, both agents, a ruling, repeats, network policies and an MCP sign-in, from a clean start</li>
-          <li>Each agent run is one OpenTelemetry trace through the gateway, and every audit line carries its id</li>
+          <li>Each agent run is one OpenTelemetry trace through the gateway, and every audit line carries its id, on Kubernetes and on one machine</li>
+          <li>Tokens counted per model from a real key: 63 model calls, every reply reporting its usage</li>
         </ul>
       </div>
       <div class="status-col reveal">
@@ -856,6 +857,18 @@ notepad .env
           <li>Kubernetes run on one single-node test cluster without a real model key; the bash scripts not yet run on a Mac</li>
         </ul>
       </div>
+    </div>
+    <div class="roadmap reveal" id="roadmap">
+      <h3><span class="tag tag-indigo">Roadmap</span></h3>
+      <ol class="phases">
+        <li class="done"><em>Done</em><b>1 · Your own content</b><span>Packs, policies, workflows and agents from a directory of your own; demo data optional; warehouses from <code>sources.yaml</code></span></li>
+        <li class="done"><em>Done</em><b>2 · Shared and moving state</b><span>The decision ledger in Postgres for several gateways; approvers who sign in; definitions checked on data that moves</span></li>
+        <li class="done"><em>Done</em><b>3 · Run it elsewhere</b><span>A Helm chart beside NVIDIA's, with TLS and network policies; the commands in bash for Linux and macOS</span></li>
+        <li class="done"><em>Done</em><b>4 · See it run</b><span>One trace per agent run, token counts per model, and an end-to-end test on Kubernetes in CI</span></li>
+        <li class="next"><em>Proposed</em><b>5 · Trust the number, close the loop</b><span>Compare an answer's number with the certified result before acting; escalations that expire; a second approver for large actions; one real action connector</span></li>
+        <li class="next"><em>Proposed</em><b>6 · Reach</b><span>The verifier on Databricks and Snowflake; packs to and from Apache Ossie; per-person data access; desktop MCP clients</span></li>
+      </ol>
+      <p class="muted">Phases 5 and 6 are proposals: nothing in them is built. The detail behind each is in the <a href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/GAPS.md#5-roadmap">gap analysis</a>.</p>
     </div>
     <div class="cta center reveal">
       <a class="btn btn-accent" href="https://github.com/saurabh-oss/auto-ontology-accelerator">Open the repository <span aria-hidden="true">→</span></a>

@@ -205,9 +205,9 @@ Ordered by when the plan above needs it.
 | 7 | Shared store for call budgets (daily totals and the ledger are shared, **verified here**) | Phase 2 | R6 |
 | 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |
 | 9 | Approval tool connected to the gateway's decision ledger (signed-in approvers are accepted, **verified here** in tests); identity-provider groups as approver roles; real action connectors | Phase 3 | R9, R9c |
-| 10 | Token budgets per caller (needs upstream to pass the caller with its model calls) and warehouse-spend accounting; dashboards and a real tracing backend (export is **verified here** against a test collector); end-to-end tests with a model key; the Kubernetes chart on a production-like cluster with a real model key (it is **verified here** on a test cluster) | Phase 4 | R5, R10, R12, R14 |
+| 10 | Token budgets per caller (needs upstream to pass the caller with its model calls) and warehouse-spend accounting; dashboards and a real tracing backend (export is **verified here** against a collector, on a test cluster and on Compose; token counts are **verified here** with a real key); end-to-end tests with a model key; the Kubernetes chart on a production-like cluster with a real model key (it is **verified here** on a test cluster) | Phase 4 | R5, R10, R12, R14 |
 
-Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number.
+Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number, and its [roadmap](GAPS.md#5-roadmap) for the order in which this project means to build them: items 5 and 9, with the shared call budgets of item 7, are its proposed phase 5; items 1 to 4, 6, 8 and 10 belong to phase 6.
 
 ## Risks to settle before starting
 

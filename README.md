@@ -515,7 +515,12 @@ auto-ontology-accelerator/
 
 ## Roadmap and contributing
 
-Open items, in priority order, are in [`docs/GAPS.md`](docs/GAPS.md). Issues and pull requests are welcome. Two rules keep the project honest: nothing inside `upstream/` is ever edited, and the README does not claim anything that is not implemented and tested.
+Four phases are done: your own content (phase 1), a shared ledger and definitions checked on moving data (2), Kubernetes and a bash command line (3), and traces, token counts and an end-to-end test in CI (4). Two are proposed, and nothing in them is built yet:
+
+- **Phase 5, trust the number and close the loop:** compare an answer's number with the certified result before acting, and guard time windows; bind a proposal to an answer the gateway saw; escalations that expire, a second approver above a threshold, and ruling from a signed-in session or a chat or ticketing tool; one real action connector; call budgets in the shared store.
+- **Phase 6, reach:** the verifier and `verify` lookups on Databricks and Snowflake; packs to and from Apache Ossie; per-person data access and redaction driven by PII tags; desktop MCP clients; a multi-node cluster with a real key, dashboards and a tracing backend.
+
+The roadmap and every open item behind it are in [`docs/GAPS.md`](docs/GAPS.md#5-roadmap). Issues and pull requests are welcome. Two rules keep the project honest: nothing inside `upstream/` is ever edited, and the README does not claim anything that is not implemented and tested.
 
 ## License
 

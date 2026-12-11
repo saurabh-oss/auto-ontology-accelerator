@@ -337,6 +337,17 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .checks li { position: relative; padding-left: 32px; font-size: .97rem; color: var(--ink-2); }
 .checks li::before { content: "✓"; position: absolute; left: 0; top: 2px; width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center; font-size: .72rem; font-weight: 700; background: var(--accent-soft); color: var(--accent-deep); }
 .checks.open li::before { content: "○"; background: var(--amber-soft); color: var(--amber); }
+.tag-indigo { background: #eceafd; color: var(--indigo); }
+.roadmap { margin-top: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 30px; }
+.phases { list-style: none; padding: 0; margin: 22px 0 18px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.phases li { border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; display: grid; align-content: start; gap: 6px; }
+.phases em { font: 600 .7rem/1 var(--sans); font-style: normal; letter-spacing: .06em; text-transform: uppercase; }
+.phases b { font-size: .97rem; }
+.phases span { font-size: .9rem; color: var(--ink-2); }
+.phases .done em { color: var(--accent-deep); }
+.phases .next { border-style: dashed; border-color: var(--indigo); }
+.phases .next em { color: var(--indigo); }
+.roadmap .muted { margin: 0; }
 
 /* ---------- footer ---------- */
 .footer { padding: 44px 0 56px; border-top: 1px solid var(--line); font-size: .93rem; }
@@ -349,7 +360,7 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
   .nav .btn { margin-left: auto; }
   .hero-grid, .two-col, .policy, .arch { grid-template-columns: minmax(0, 1fr); }
   .two-col .section-head { position: static; }
-  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards, .phases { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .arch-panel { min-height: 0; }
 }
 @media (max-width: 720px) {
@@ -357,7 +368,7 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
   .section { padding: 72px 0; }
   .hero { padding-bottom: 64px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cards, .status, .before-after, .trap-body { grid-template-columns: minmax(0, 1fr); }
+  .cards, .status, .before-after, .trap-body, .phases { grid-template-columns: minmax(0, 1fr); }
   .trap-col + .trap-col { border-left: 0; border-top: 1px solid var(--line); }
   .trap-why { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .trap-col pre { min-height: 0; }

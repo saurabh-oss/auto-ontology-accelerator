@@ -128,3 +128,18 @@ Two have since been checked, for [ENTERPRISE_ADOPTION.md](ENTERPRISE_ADOPTION.md
 
 - **That a warehouse vendor's catalog exposes its metric definitions for Auto Ontology to ingest as certified KPIs.** Not directly. At the pinned commit, upstream's Databricks connector reads tables, views, columns, comments and declared keys from Unity Catalog and has no code for metric views. The route for metric definitions is the interchange format below.
 - **The name and backing of the interchange standard.** It is Apache Ossie, the name Open Semantic Interchange took when it entered the Apache Incubator in June 2026. Upstream imports and exports it, and the Ossie converters repository has converters for Databricks metric views, Snowflake, dbt and others. This project has not run any of them.
+
+## 5. Roadmap
+
+The open items above, grouped into the order in which they would be built. Phases 1 to 4 are done; 5 and 6 are proposals, and nothing in them is built.
+
+| Phase | Theme | What it delivered or would deliver | State |
+| --- | --- | --- | --- |
+| 1 | Your own content | A content directory for packs, policies, workflows and agents; demo data optional; warehouses registered from `sources.yaml`; any OpenAI-compatible model provider (only build.nvidia.com has been run) | Done (`c254407`) |
+| 2 | Shared and moving state | The decision ledger in Postgres, shared by several gateways; approvers who sign in; definitions checked on data that moves (frozen copy, `-Live`, `verify_ontology.ps1`) | Done (`b110f7d`) |
+| 3 | Run it elsewhere | A Helm chart beside upstream's, with TLS and NetworkPolicies; `scripts/aoa` for Linux and macOS | Done (`2e547e9`) |
+| 4 | See it run | OpenTelemetry traces and metrics, one trace per agent run; token counts per model; an end-to-end test on Kubernetes in CI. Token counts and Compose tracing since run with a real key | Done (`25c843d`) |
+| 5 | Trust the number, close the loop | Before acting, compare the number an answer gave with the certified attribute's result, and guard time windows and grain (R1); bind a proposal to an answer the gateway saw (R9b); escalations that expire and remind, a second approver above a threshold, and a ruling from a signed-in session or a chat or ticketing tool (R9); one real action connector behind the same contract, with a dry run (R9c); call budgets in the shared store (R6) | Proposed |
+| 6 | Reach | The pack verifier, `verify` lookups and certified-SQL agents on Databricks and Snowflake (R13); packs exported to and generated from Apache Ossie (R4); per-person data access (R2), and redaction driven by upstream's PII tags (R7); desktop MCP clients (R3); token budgets per caller, once upstream passes the caller with its model calls (R5); a multi-node cluster with a real key, dashboards and a tracing backend (R14, R10); a run on a Mac (R11) | Proposed |
+
+Phase 5 comes first because it strengthens the claim the project rests on: that an action rests on a certified number. R1 is the one place a live run has shown an unattended action resting on a number the certified definition does not give.
