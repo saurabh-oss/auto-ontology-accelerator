@@ -848,7 +848,7 @@ notepad .env
         <h3><span class="tag tag-warn">Open, and documented</span></h3>
         <ul class="checks open">
           <li>Every query runs as one read-only role: no per-user row security yet</li>
-          <li>Models paraphrase. An action's answer is now compared with the certified result, but the guard misses equivalent filters written inside <code>FILTER (WHERE …)</code>: a correct live shift went to a human</li>
+          <li>Models paraphrase. An action's answer is now compared with the certified result, but the guards still check required filters, not time windows or grain</li>
           <li>A live chat answer was fluent and incomplete: it left out the one campaign over its budget cap</li>
           <li>Budgets count calls: tokens are counted per model, not per caller</li>
           <li>Redaction covers e-mail patterns only</li>

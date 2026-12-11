@@ -200,7 +200,7 @@ Ordered by when the plan above needs it.
 | 2 | `verify` lookups and drift checks beyond PostgreSQL. (Drift checks for data that moves, a fixture copy, `-Live` and `verify_ontology.ps1`, and registration from `sources.yaml` are **verified here** with PostgreSQL) | Phase 1 | R13 |
 | 3 | Test of pattern A: a pack entry that calls a metric view or semantic view | Phase 1 | R4 |
 | 4 | Pack generation from an Ossie file | Phase 1, pattern C | R4 |
-| 5 | Guards for time windows, grain and aggregate `FILTER` clauses, not only required filters. (Comparing an answer an action cites with the certified result is **verified here**: in tests and scenarios, and live with answers that agreed) | Phase 1 | R1 |
+| 5 | Guards for time windows and grain, not only required filters (filters in aggregate `FILTER` clauses are **verified here** in tests). (Comparing an answer an action cites with the certified result is **verified here**: in tests and scenarios, and live with answers that agreed) | Phase 1 | R1 |
 | 6 | Per-person access through the gateway; a separate path for agents | Phase 2 | R2 |
 | 7 | Shared call budgets under load (daily totals, the ledger and call budgets are shared in Postgres, **verified here**; budgets in tests only) | Phase 2 | R6 |
 | 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |

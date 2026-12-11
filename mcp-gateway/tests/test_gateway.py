@@ -637,6 +637,72 @@ def test_certified_filters_pass_however_the_query_is_arranged(gateway, evidence)
     assert decision["decision"] == "AUTO_EXECUTE", decision["reasons"]
 
 
+# What a model wrote in a live run on 11 December 2026: the certified filters in each
+# aggregate's FILTER clause instead of WHERE. Its figures matched the certified metric.
+FILTERED = ("WITH rev AS (SELECT cmpgn_id, "
+            "SUM(attr_rev_usd) FILTER (WHERE conv_dt >= CURRENT_DATE - 14 AND deal_stg_cd = 'CLOSED_WON' "
+            "AND attr_mdl_cd = 'LAST_TOUCH') AS rev_recent, "
+            "SUM(attr_rev_usd) FILTER (WHERE conv_dt < CURRENT_DATE - 14 AND deal_stg_cd = 'CLOSED_WON' "
+            "AND attr_mdl_cd = 'LAST_TOUCH') AS rev_prior "
+            "FROM mktg_gold.fct_crm_conv GROUP BY cmpgn_id) SELECT cmpgn_id, rev_recent, rev_prior FROM rev")
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        FILTERED,
+        "SELECT c.cmpgn_id, COUNT(*) FILTER (WHERE c.deal_stg_cd = 'CLOSED_WON' AND c.attr_mdl_cd = 'LAST_TOUCH') AS won "
+        "FROM mktg_gold.fct_crm_conv c GROUP BY 1 HAVING COUNT(*) FILTER (WHERE c.deal_stg_cd = 'CLOSED_WON' "
+        "AND c.attr_mdl_cd = 'LAST_TOUCH') > 0 ORDER BY won DESC",
+        # One filter in WHERE, the other in every aggregate's FILTER.
+        "SELECT cmpgn_id, SUM(attr_rev_usd) FILTER (WHERE deal_stg_cd = 'CLOSED_WON') FROM mktg_gold.fct_crm_conv "
+        "WHERE attr_mdl_cd = 'LAST_TOUCH' GROUP BY cmpgn_id",
+    ],
+    ids=["live model answer", "count, having and order by alias", "split between where and filter"],
+)
+def test_certified_filters_in_every_aggregates_filter_clause_count(gateway, evidence):
+    client, _, _ = gateway()
+    decision = client.post("/policy/evaluate", json=shift(evidence_sql=evidence), headers=AGENT).json()
+    assert decision["decision"] == "AUTO_EXECUTE", decision["reasons"]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        # A second aggregate without the filter.
+        FILTERED.replace("AS rev_prior ", "AS rev_prior, SUM(attr_rev_usd) AS rev_all "),
+        # The filter weakened by OR inside FILTER.
+        FILTERED.replace("AND deal_stg_cd = 'CLOSED_WON'", "OR deal_stg_cd = 'CLOSED_WON'"),
+        # Only one of the two required filters.
+        "SELECT cmpgn_id, SUM(attr_rev_usd) FILTER (WHERE deal_stg_cd = 'CLOSED_WON') FROM mktg_gold.fct_crm_conv GROUP BY 1",
+        # A raw column that is not a group key reaches the output.
+        "SELECT cmpgn_id, attr_rev_usd, SUM(attr_rev_usd) FILTER (WHERE deal_stg_cd = 'CLOSED_WON' "
+        "AND attr_mdl_cd = 'LAST_TOUCH') FROM mktg_gold.fct_crm_conv GROUP BY cmpgn_id",
+        # HAVING on an unfiltered aggregate.
+        "SELECT cmpgn_id, SUM(attr_rev_usd) FILTER (WHERE deal_stg_cd = 'CLOSED_WON' AND attr_mdl_cd = 'LAST_TOUCH') "
+        "FROM mktg_gold.fct_crm_conv GROUP BY 1 HAVING SUM(attr_rev_usd) > 0",
+        # A window total over unfiltered rows.
+        "SELECT cmpgn_id, SUM(attr_rev_usd) FILTER (WHERE deal_stg_cd = 'CLOSED_WON' AND attr_mdl_cd = 'LAST_TOUCH'), "
+        "SUM(SUM(attr_rev_usd)) OVER () FROM mktg_gold.fct_crm_conv GROUP BY 1",
+        # No aggregate at all: the rows themselves are the output.
+        "SELECT cmpgn_id FROM mktg_gold.fct_crm_conv GROUP BY cmpgn_id",
+        # The filter qualified by another table.
+        "SELECT c.cmpgn_id, SUM(c.attr_rev_usd) FILTER (WHERE m.deal_stg_cd = 'CLOSED_WON' AND m.attr_mdl_cd = 'LAST_TOUCH') "
+        "FROM mktg_gold.fct_crm_conv c JOIN mktg_gold.dim_cmpgn_mstr m ON m.cmpgn_id = c.cmpgn_id GROUP BY 1",
+        # The filter in a comment.
+        "SELECT cmpgn_id, SUM(attr_rev_usd) /* FILTER (WHERE deal_stg_cd = 'CLOSED_WON' AND attr_mdl_cd = 'LAST_TOUCH') */ "
+        "FROM mktg_gold.fct_crm_conv GROUP BY 1",
+    ],
+    ids=["unfiltered aggregate", "or inside filter", "one filter of two", "raw column", "having unfiltered",
+         "window over unfiltered", "no aggregate", "other table's columns", "filter in a comment"],
+)
+def test_a_filter_clause_counts_only_when_no_unfiltered_row_reaches_the_output(gateway, evidence):
+    client, _, _ = gateway()
+    decision = client.post("/policy/evaluate", json=shift(evidence_sql=evidence), headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE", decision["reasons"]
+    assert any("deal_stg_cd = 'CLOSED_WON'" in r or "attr_mdl_cd = 'LAST_TOUCH'" in r for r in decision["reasons"])
+
+
 def test_a_certified_action_must_say_what_its_evidence_reads(gateway):
     client, _, _ = gateway(policy_text=POLICY.replace(", reads: [mktg_gold.fct_crm_conv]", ""))
     decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()

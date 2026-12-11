@@ -230,6 +230,54 @@ def _canonical(predicate: exp.Expression, aliases: set[str] | None) -> str | Non
     return node.sql(dialect=SQL_DIALECT, comments=False)
 
 
+def _filtered_aggregates(select: exp.Select, aliases: set[str], needed: list[str]) -> bool:
+    """Whether a query applies ``needed`` predicates to every figure it outputs from a table,
+    in each aggregate's ``FILTER (WHERE ...)`` instead of its ``WHERE``.
+
+    ``SUM(rev) FILTER (WHERE stage = 'WON')`` sums only won rows, just as the same
+    condition in ``WHERE`` would. It counts only if every aggregate in the query's
+    output (select list, ``HAVING``, ``QUALIFY``, ``ORDER BY``) carries all of
+    ``needed`` as ``AND`` conditions of its filter, there is at least one, and
+    every other column there is a ``GROUP BY`` key. An unfiltered aggregate, a
+    bare column, ``*`` or a subquery there means it is not accepted. A group whose
+    rows all fail the filter still appears, with empty totals.
+    """
+    group = select.args.get("group")
+    keys: set[str | None] = set()
+    for expression in (group.expressions if group else []):
+        if isinstance(expression, exp.Literal) and expression.is_int:
+            position = int(expression.this)
+            if not 1 <= position <= len(select.expressions):
+                return False
+            expression = select.expressions[position - 1].unalias()
+        keys.add(_canonical(expression, aliases))
+    keys.discard(None)
+    # HAVING, QUALIFY and ORDER BY may name an output by its alias: that output is checked where it is defined.
+    outputs = {e.alias.lower() for e in select.expressions if isinstance(e, exp.Alias) and e.alias}
+    wanted = set(needed)
+    seen = [False]
+
+    def only_filtered(node: exp.Expression, by_alias: bool) -> bool:
+        if isinstance(node, (exp.Select, exp.Subquery)):
+            return False                      # a subquery in the output: not accepted in place of WHERE
+        if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc):
+            seen[0] = True
+            return wanted <= {_canonical(p, aliases) for p in _conjuncts(node.expression)}
+        if isinstance(node, (exp.AggFunc, exp.Star)):
+            return False                      # an unfiltered aggregate, or every column
+        if isinstance(node, exp.Column):
+            if isinstance(node.this, exp.Star):
+                return False
+            if by_alias and not node.table and node.name.lower() in outputs:
+                return True
+            return _canonical(node, aliases) in keys
+        return all(only_filtered(child, by_alias) for child in node.iter_expressions())
+
+    listed = all(only_filtered(e, False) for e in select.expressions)
+    rest = all(only_filtered(select.args[k], True) for k in ("having", "qualify", "order") if select.args.get(k) is not None)
+    return listed and rest and seen[0]
+
+
 class EvidenceGuards:
     """Checks on the evidence SQL an agent attaches to a proposal.
 
@@ -355,7 +403,11 @@ class EvidenceGuards:
                     checked.add(id(source))
                     aliases = {source.alias_or_name.lower(), source.name.lower()}
                     have = {_canonical(p, aliases) for p in where + on} - {None}
-                    missing += [text for text, canon in g["required"] if canon is None or canon not in have]
+                    lacking = [(text, canon) for text, canon in g["required"] if canon is None or canon not in have]
+                    if lacking and all(canon is not None for _, canon in lacking) \
+                            and _filtered_aggregates(select, aliases, [canon for _, canon in lacking]):
+                        lacking = []          # applied in each aggregate's FILTER (WHERE ...) instead
+                    missing += [text for text, _ in lacking]
             if any(id(t) not in checked for t in guarded):
                 missing += [text for text, _ in g["required"]]
             if missing:

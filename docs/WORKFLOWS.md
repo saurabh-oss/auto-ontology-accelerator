@@ -315,7 +315,7 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 
 ## Limits worth knowing
 
-- The guard check reads the SQL, not its result, and is strict about form: a filter inside an aggregate's `FILTER (WHERE ...)` is not recognised, so an equivalent answer can escalate (seen live; GAPS, R1). The result is checked by `evidence.answers`, for the metrics an action lists.
+- The guard check reads the SQL, not its result, and is strict about form: the certified filters must be `AND` conditions of `WHERE` or `ON`, or of the `FILTER (WHERE ...)` of every aggregate the query outputs. Another equivalent form escalates (GAPS, R1). The result is checked by `evidence.answers`, for the metrics an action lists.
 - Without `evidence.answers`, `evidence_sql` is supplied by the agent, and the check catches drift, not a dishonest agent. With it, the figures come from answers the gateway kept; a proposal field no answer column backs is still the agent's (GAPS, R9b).
 - Answers from a model vary between runs. The rehearsal uses certified SQL for that reason, so it tests the logic and the policy, not the model.
 - A repeat is recognised per agent identity and by comparing the declared target fields as text. A repeat of a waiting request keeps the first proposal's numbers (GAPS, R9d).
