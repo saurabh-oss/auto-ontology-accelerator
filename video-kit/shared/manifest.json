@@ -14,7 +14,7 @@
   "pixels": [
    "3840x2160",
    "3840x2160",
-   "3840x2244"
+   "3840x2180"
   ]
  },
  {
@@ -27,14 +27,18 @@
    "employee-experience/frames/term-a02-verify-policies-p1.png",
    "employee-experience/frames/term-a02-verify-policies-p2.png",
    "employee-experience/frames/term-a02-verify-policies-p3.png",
+   "employee-experience/frames/term-a02-verify-policies-p4.png",
+   "employee-experience/frames/term-a02-verify-policies-p5.png",
    "employee-experience/frames/term-a02-verify-policies-full.png"
   ],
-  "note": "3 actions, 33 checks. Last page ends \"All policy scenarios pass and every bound is exercised.\"",
+  "note": "3 actions, 54 checks. Last page ends \"All policy scenarios pass and every bound is exercised.\"",
   "pixels": [
    "3840x2160",
    "3840x2160",
    "3840x2160",
-   "3840x5572"
+   "3840x2160",
+   "3840x2160",
+   "3840x8708"
   ]
  },
  {
@@ -62,7 +66,7 @@
    "employee-experience/frames/term-a04-run-agent-p2.png",
    "employee-experience/frames/term-a04-run-agent-full.png"
   ],
-  "note": "First agent run on an empty ledger: 4 findings, 4 proposals, all ESCALATE (IDP over the limit of 5; ITSM, LMS, HRIS held by shadow mode).",
+  "note": "First agent run on an empty ledger: 4 findings, 4 proposals, all ESCALATE (IDP over the limit of 5; ITSM, LMS, HRIS held by shadow mode), each expiring after 72 hours unless ruled on.",
   "pixels": [
    "3840x2160",
    "3840x2160",
@@ -80,23 +84,23 @@
    "employee-experience/frames/term-a05-approve-list-p2.png",
    "employee-experience/frames/term-a05-approve-list-full.png"
   ],
-  "note": "The approver's queue: 4 waiting, each with its numbers, its reason and whether policy would have allowed it.",
+  "note": "The approver's queue: 4 waiting, each with its numbers, the certified answer it cites, its reason, whether policy would have allowed it, when it expires, and that once approved the gateway carries it out, not the agent.",
   "pixels": [
    "3840x2160",
    "3840x2160",
-   "3840x2180"
+   "3840x2692"
   ]
  },
  {
   "track": "employee-experience",
   "kind": "terminal",
   "id": "a06-approve",
-  "command": ".\\scripts\\approve.ps1 approve 9d7aac02 --note \"Raise it with the HR systems team\"",
+  "command": ".\\scripts\\approve.ps1 approve 167d5e64 --note \"Raise it with the HR systems team\"",
   "text": "employee-experience/terminal/a06-approve.txt",
   "files": [
    "employee-experience/frames/term-a06-approve.png"
   ],
-  "note": "The approver approves the HRIS request (9d7aac02).",
+  "note": "The approver approves the HRIS request (167d5e64).",
   "pixels": [
    "3840x2160"
   ]
@@ -105,12 +109,12 @@
   "track": "employee-experience",
   "kind": "terminal",
   "id": "a07-reject",
-  "command": ".\\scripts\\approve.ps1 reject d7268170 --note \"The learning team is already on it\"",
+  "command": ".\\scripts\\approve.ps1 reject 5bbdcf7a --note \"The learning team is already on it\"",
   "text": "employee-experience/terminal/a07-reject.txt",
   "files": [
    "employee-experience/frames/term-a07-reject.png"
   ],
-  "note": "The approver rejects the LMS request (d7268170).",
+  "note": "The approver rejects the LMS request (5bbdcf7a).",
   "pixels": [
    "3840x2160"
   ]
@@ -124,7 +128,7 @@
   "files": [
    "employee-experience/frames/term-a08-resume.png"
   ],
-  "note": "The agent carries out only what was approved: one simulated ticket. \"still waiting for a human: 2   rejected: 1\".",
+  "note": "Only what was approved is carried out, and by the gateway: \"executed by the gateway (dry run: would POST to tickets.example)\". \"still waiting for a human: 2   rejected: 1\".",
   "pixels": [
    "3840x2160"
   ]
@@ -156,7 +160,7 @@
   "files": [
    "employee-experience/frames/term-a10-scorecard.png"
   ],
-  "note": "Autonomy scorecard after the rulings: proposed 6; approved 1, rejected 1, pending 2; proposed again 2 folded and 2 refused; shadow agreement 50%.",
+  "note": "Autonomy scorecard after the rulings: proposed 6; approved 1, rejected 1, pending 2, expired 0; executed 1; proposed again 2 folded and 2 refused; shadow agreement 50%.",
   "pixels": [
    "3840x2160"
   ]
@@ -316,41 +320,43 @@
   "track": "employee-experience",
   "kind": "code",
   "id": "code-policy-action",
-  "source": "policies/people_actions.yaml lines 13-48",
+  "source": "policies/people_actions.yaml lines 17-66",
   "files": [
    "employee-experience/frames/code-policy-action-p1.png",
    "employee-experience/frames/code-policy-action-p2.png",
    "employee-experience/frames/code-policy-action-full.png"
   ],
-  "note": "The action as the People Ops owner declared it: limit of 5, confidence floor, never name a person, 3 a day, one per system, mode shadow.",
+  "note": "The action as the People Ops owner declared it: limit of 5, confidence floor, never name a person, 3 a day, one per system, mode shadow, the certified answer it must cite, expiry after 72 hours, and the gateway's webhook connector in dry run.",
   "pixels": [
    "3840x2160",
    "3840x2160",
-   "3840x2500"
+   "3840x3396"
   ]
  },
  {
   "track": "employee-experience",
   "kind": "code",
   "id": "code-policy-scenarios",
-  "source": "policies/people_actions.yaml lines 49-107",
+  "source": "policies/people_actions.yaml lines 94-173",
   "files": [
    "employee-experience/frames/code-policy-scenarios-p1.png",
    "employee-experience/frames/code-policy-scenarios-p2.png",
+   "employee-experience/frames/code-policy-scenarios-p3.png",
    "employee-experience/frames/code-policy-scenarios-full.png"
   ],
   "note": "The scenarios that exercise every limit of the action.",
   "pixels": [
    "3840x2160",
    "3840x2160",
-   "3840x3972"
+   "3840x2160",
+   "3840x5316"
   ]
  },
  {
   "track": "employee-experience",
   "kind": "code",
   "id": "code-agent",
-  "source": "agents/onboarding_unblocker_agent.py lines 24-72",
+  "source": "agents/onboarding_unblocker_agent.py lines 24-74",
   "files": [
    "employee-experience/frames/code-agent-p1.png",
    "employee-experience/frames/code-agent-p2.png",
@@ -360,7 +366,7 @@
   "pixels": [
    "3840x2160",
    "3840x2160",
-   "3840x3332"
+   "3840x3460"
   ]
  },
  {
@@ -519,7 +525,7 @@
   ],
   "note": "Rendered from the mermaid source in docs/DEMO.md (mermaid block 1); the .mmd file beside it is that source.",
   "pixels": [
-   "3840x2254"
+   "3840x1240"
   ]
  },
  {
@@ -558,7 +564,7 @@
   ],
   "note": "Rendered from the mermaid source in docs/WORKFLOWS.md (mermaid block 1); the .mmd file beside it is that source.",
   "pixels": [
-   "3840x2420"
+   "3840x2542"
   ]
  },
  {
@@ -607,7 +613,7 @@
    "shared/site/site-section-basics-full.png"
   ],
   "pixels": [
-   "3840x7676"
+   "3840x9792"
   ]
  },
  {
@@ -631,7 +637,7 @@
    "shared/site/site-section-problem-full.png"
   ],
   "pixels": [
-   "3840x2432"
+   "3840x2434"
   ]
  },
  {
@@ -655,7 +661,7 @@
    "shared/site/site-section-adds-full.png"
   ],
   "pixels": [
-   "3840x2812"
+   "3840x2808"
   ]
  },
  {
@@ -679,7 +685,7 @@
    "shared/site/site-section-architecture-full.png"
   ],
   "pixels": [
-   "3840x1790"
+   "3840x1792"
   ]
  },
  {
@@ -727,7 +733,7 @@
    "shared/site/site-section-policy-full.png"
   ],
   "pixels": [
-   "3840x3508"
+   "3840x3506"
   ]
  },
  {
@@ -799,7 +805,7 @@
    "shared/site/site-section-quickstart-full.png"
   ],
   "pixels": [
-   "3840x1914"
+   "3840x1926"
   ]
  },
  {
@@ -823,7 +829,55 @@
    "shared/site/site-section-status-full.png"
   ],
   "pixels": [
-   "3840x2316"
+   "3840x4986"
+  ]
+ },
+ {
+  "track": "shared",
+  "kind": "site",
+  "id": "site-section-why",
+  "note": "Start of the \"why\" section",
+  "files": [
+   "shared/site/site-section-why.png"
+  ],
+  "pixels": [
+   "3840x2160"
+  ]
+ },
+ {
+  "track": "shared",
+  "kind": "site",
+  "id": "site-section-why-full",
+  "note": "Whole \"why\" section, tall, for scrolling",
+  "files": [
+   "shared/site/site-section-why-full.png"
+  ],
+  "pixels": [
+   "3840x6674"
+  ]
+ },
+ {
+  "track": "shared",
+  "kind": "site",
+  "id": "site-section-usecases",
+  "note": "Start of the \"usecases\" section",
+  "files": [
+   "shared/site/site-section-usecases.png"
+  ],
+  "pixels": [
+   "3840x2160"
+  ]
+ },
+ {
+  "track": "shared",
+  "kind": "site",
+  "id": "site-section-usecases-full",
+  "note": "Whole \"usecases\" section, tall, for scrolling",
+  "files": [
+   "shared/site/site-section-usecases-full.png"
+  ],
+  "pixels": [
+   "3840x7364"
   ]
  },
  {
@@ -1424,6 +1478,18 @@
   "note": "Tall capture of the whole answer, for a slow scroll",
   "pixels": [
    "3200x4600"
+  ]
+ },
+ {
+  "track": "shared",
+  "kind": "page",
+  "id": "approvals-queue",
+  "note": "The gateway's approval page, signed in as an approver, with two waiting requests. Captured on 11 December 2026 from a test run of the marketing workflow (a $29,117.01 budget shift), signed in as the stack's test account mcp.smoke@example.com mapped to the marketing approver role. Not the onboarding run: its rulings were made from the command line.",
+  "files": [
+   "shared/approvals/approvals-queue.png"
+  ],
+  "pixels": [
+   "1180x905"
   ]
  }
 ]

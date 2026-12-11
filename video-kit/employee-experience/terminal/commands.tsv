@@ -3,8 +3,8 @@ a02-verify-policies	.\scripts\verify_policies.ps1
 a03-verify-workflows	.\scripts\verify_workflows.ps1
 a04-run-agent	.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql
 a05-approve-list	.\scripts\approve.ps1 list
-a06-approve	.\scripts\approve.ps1 approve 9d7aac02 --note "Raise it with the HR systems team"
-a07-reject	.\scripts\approve.ps1 reject d7268170 --note "The learning team is already on it"
+a06-approve	.\scripts\approve.ps1 approve 167d5e64 --note "Raise it with the HR systems team"
+a07-reject	.\scripts\approve.ps1 reject 5bbdcf7a --note "The learning team is already on it"
 a08-resume	.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Resume
 a09-run-again	.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql
 a10-scorecard	.\scripts\autonomy.ps1

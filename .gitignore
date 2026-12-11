@@ -22,3 +22,7 @@ __pycache__/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Video kit: rendered videos and narration recordings (large)
+video-kit/out/
+video-kit/audio/

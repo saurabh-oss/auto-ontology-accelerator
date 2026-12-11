@@ -38,7 +38,13 @@ window.AOA_TOUR = {
      "      message: \"Would be autonomous ticket {value:g} today; the daily limit is {limit:g}.\"",
      "    duplicate:                                    # one ticket per owning system, however often the agent runs",
      "      same: [system]",
-     "      within_hours: 24"
+     "      within_hours: 24",
+     null,
+     "    execute:",
+     "      connector: webhook",
+     "      url: ${AOA_ACTION_TICKETS_URL}",
+     "      secret: ${AOA_ACTION_TICKETS_SECRET}",
+     "      dry_run: true"
     ]
    }
   ],
@@ -56,23 +62,23 @@ window.AOA_TOUR = {
      null,
      "  onboarding_queue_escalation: IDP  11 overdue task(s)",
      null,
-     "    decision:  ESCALATE  (id aef69eb0-c233-424c-bf57-b749bca72f2c, policy bd90e7956fff756e)",
+     "    decision:  ESCALATE  (id 2da783f3-56e0-4353-8c33-efcc9e504b23, policy 82c6ef79b42a73b6)",
      "      - 11 overdue tasks in one system is a backlog, not a slip; the autonomous limit is 5.",
-     "    -> [Tier 3] waiting for people-ops-approvers in the decision ledger",
+     "    -> [Tier 3] waiting for people-ops-approvers in the decision ledger; expires 2026-12-14T22:20:33Z",
      null,
      "  onboarding_queue_escalation: ITSM  5 overdue task(s)",
      null,
-     "    decision:  ESCALATE  (id 605fd2e7-6d46-4373-a10b-f897d3f3152d, policy bd90e7956fff756e)",
+     "    decision:  ESCALATE  (id da3f465d-64f6-461d-8c22-05c4accdf279, policy 82c6ef79b42a73b6)",
      "      - Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy.",
-     "    -> [Tier 3] waiting for people-ops-approvers in the decision ledger",
+     "    -> [Tier 3] waiting for people-ops-approvers in the decision ledger; expires 2026-12-14T22:20:33Z",
      null,
      "  onboarding_queue_escalation: LMS  4 overdue task(s)",
      null,
-     "    decision:  ESCALATE  (id d7268170-99c5-4219-a80f-b0baa46ac8b1, policy bd90e7956fff756e)",
+     "    decision:  ESCALATE  (id 5bbdcf7a-8987-4ed9-8091-7fdc92570723, policy 82c6ef79b42a73b6)",
      null,
      "  onboarding_queue_escalation: HRIS  2 overdue task(s)",
      null,
-     "    decision:  ESCALATE  (id 9d7aac02-1e64-44ef-b44a-934e13f865c0, policy bd90e7956fff756e)"
+     "    decision:  ESCALATE  (id 167d5e64-1df4-43cf-b0bc-65fa45c2929e, policy 82c6ef79b42a73b6)"
     ]
    }
   ],
@@ -82,22 +88,24 @@ window.AOA_TOUR = {
     "lines": [
      "people.approver@example.com: 4 waiting",
      null,
-     "  9d7aac02  onboarding_queue_escalation  proposed by onboarding.agent@example.com at 2026-12-10T20:23:33Z   [shadow: policy would have allowed this]",
-     "            {'system': 'HRIS', 'overdue_tasks': 2, 'new_hires_affected': 2, 'oldest_days_overdue': 111, 'confidence_score': 0.99, 'names_individuals': False}",
+     "  167d5e64  onboarding_queue_escalation  proposed by onboarding.agent@example.com at 2026-12-11T22:20:33Z   [shadow: policy would have allowed this]",
+     "            {'system': 'HRIS', 'overdue_tasks': 2, 'new_hires_affected': 2, 'oldest_days_overdue': 111, 'confidence_score': 0.99, 'names_individuals': False, 'evidence_answers': {'Onboarding Backlog by System': '5480f849426c493b'}}",
      "            why: HRIS owns 2 onboarding task(s) past their due date, holding up 2 new hire(s); the oldest is 111 days late.",
-     "            - Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy."
+     "            - Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy.",
+     "            expires 2026-12-14T22:20:33Z unless ruled on",
+     "            once approved, the gateway carries it out (its connector), not the agent"
     ]
    },
    {
-    "cmd": ".\\scripts\\approve.ps1 approve 9d7aac02 --note \"Raise it with the HR systems team\"",
+    "cmd": ".\\scripts\\approve.ps1 approve 167d5e64 --note \"Raise it with the HR systems team\"",
     "lines": [
-     "approved by people.approver@example.com: onboarding_queue_escalation 9d7aac02-1e64-44ef-b44a-934e13f865c0"
+     "approved by people.approver@example.com: onboarding_queue_escalation 167d5e64-1df4-43cf-b0bc-65fa45c2929e"
     ]
    },
    {
-    "cmd": ".\\scripts\\approve.ps1 reject d7268170 --note \"The learning team is already on it\"",
+    "cmd": ".\\scripts\\approve.ps1 reject 5bbdcf7a --note \"The learning team is already on it\"",
     "lines": [
-     "rejected by people.approver@example.com: onboarding_queue_escalation d7268170-99c5-4219-a80f-b0baa46ac8b1"
+     "rejected by people.approver@example.com: onboarding_queue_escalation 5bbdcf7a-8987-4ed9-8091-7fdc92570723"
     ]
    },
    {
@@ -107,7 +115,7 @@ window.AOA_TOUR = {
      null,
      "  onboarding_queue_escalation: HRIS  2 overdue task(s)",
      "    approved by people.approver@example.com: Raise it with the HR systems team",
-     "    -> executed (simulated ticket in the owning system's queue; see var/agent/executed_actions.jsonl)",
+     "    -> executed by the gateway (dry run: would POST to tickets.example)",
      null,
      "still waiting for a human: 2   rejected: 1"
     ]
@@ -119,20 +127,20 @@ window.AOA_TOUR = {
     "lines": [
      "  onboarding_queue_escalation: IDP  11 overdue task(s)",
      null,
-     "    decision:  ESCALATE  (id aef69eb0-c233-424c-bf57-b749bca72f2c, policy bd90e7956fff756e)",
-     "      - Already proposed: decision aef69eb0 for the same system IDP has been waiting for a human since 2026-12-10T20:23:33Z. No new request was raised.",
+     "    decision:  ESCALATE  (id 2da783f3-56e0-4353-8c33-efcc9e504b23, policy 82c6ef79b42a73b6)",
+     "      - Already proposed: decision 2da783f3 for the same system IDP has been waiting for a human since 2026-12-11T22:20:33Z. No new request was raised.",
      "    -> [Tier 3] already in the decision ledger; no second request raised",
      null,
      "  onboarding_queue_escalation: LMS  4 overdue task(s)",
      null,
-     "    decision:  DENY  (id a0184642-6857-457c-b28e-697d9412dae4, policy bd90e7956fff756e)",
-     "      - Already decided: decision d7268170 for the same system LMS was rejected by people.approver@example.com at 2026-12-10T20:24:04Z. The same action on the same target is decided once in 24 hours.",
+     "    decision:  DENY  (id 89474b00-b061-4e0b-93bd-297becfa61b4, policy 82c6ef79b42a73b6)",
+     "      - Already decided: decision 5bbdcf7a for the same system LMS was rejected by people.approver@example.com at 2026-12-11T22:21:25Z. The same action on the same target is decided once in 24 hours.",
      "    -> a repeat; nothing done",
      null,
      "  onboarding_queue_escalation: HRIS  2 overdue task(s)",
      null,
-     "    decision:  DENY  (id eece01af-f7e2-4127-8d61-9e402c0a77bd, policy bd90e7956fff756e)",
-     "      - Already decided: decision 9d7aac02 for the same system HRIS was carried out at 2026-12-10T20:24:05Z. The same action on the same target is decided once in 24 hours.",
+     "    decision:  DENY  (id 5d8054f4-060c-4382-8169-1192ad7a660d, policy 82c6ef79b42a73b6)",
+     "      - Already decided: decision 167d5e64 for the same system HRIS was carried out at 2026-12-11T22:21:28Z. The same action on the same target is decided once in 24 hours.",
      "    -> a repeat; nothing done"
     ]
    }
@@ -143,7 +151,7 @@ window.AOA_TOUR = {
     "lines": [
      "onboarding_queue_escalation",
      "  proposed 6:  ran unattended 0   sent to a human 4   denied 2",
-     "  human rulings:  approved 1   rejected 1   still pending 2   (approval rate 50%)",
+     "  human rulings:  approved 1   rejected 1   still pending 2   expired unruled 0   (approval rate 50%)",
      "  carried out:    executed 1   failed 0",
      "  proposed again: 2 answered with the request already waiting   2 refused as already carried out or rejected (counted in denied)",
      "  shadow mode:    policy would have let 3 run unattended; approvers approved 1 and rejected 1 of those ruled on (agreement 50%)"

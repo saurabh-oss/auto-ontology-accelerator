@@ -410,7 +410,7 @@
       <div class="flow reveal" id="flow-employee">
         <svg viewBox="0 0 1100 300" role="img" aria-labelledby="fe-title fe-desc">
           <title id="fe-title">How the onboarding workflow is wired</title>
-          <desc id="fe-desc">Four systems of record load into a warehouse that NVIDIA Auto Ontology reads with SELECT only. The onboarding agent asks questions and proposes actions through the gateway. A People Operations approver rules through the same gateway. Carrying out an approved action is simulated.</desc>
+          <desc id="fe-desc">Four systems of record load into a warehouse that NVIDIA Auto Ontology reads with SELECT only. The onboarding agent asks questions and proposes actions through the gateway. A People Operations approver rules through the same gateway, which then carries out the approved action through its webhook connector, as a dry run here.</desc>
           <defs><marker id="fa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
           <g class="fgroup"><rect x="14" y="44" width="196" height="240" rx="16"/><text x="28" y="66">Systems of record · synthetic here</text></g>
           <g class="fedges">
@@ -419,14 +419,14 @@
             <path id="fe-gwao" data-e="gwao" d="M712 166H660"/>
             <path id="fe-ask" data-e="ask" d="M938 104C914 104 918 146 896 146"/>
             <path id="fe-rule" data-e="rule" d="M938 232C914 232 918 188 896 188"/>
-            <path id="fe-carry" data-e="carry" class="dashed" d="M984 74C930 14 380 6 192 130"/>
+            <path id="fe-carry" data-e="carry" class="dashed" d="M745 122C735 40 380 20 196 146"/>
           </g>
           <g class="flabels">
             <text x="235" y="156" text-anchor="middle">loads</text>
             <text x="439" y="156" text-anchor="middle">SELECT</text>
             <text x="922" y="92" text-anchor="end">1 asks · 2 proposes</text>
             <text x="922" y="252" text-anchor="end">3 rules</text>
-            <text x="560" y="34" text-anchor="middle">4 carries out · simulated here</text>
+            <text x="560" y="34" text-anchor="middle">4 carries out · a dry run here</text>
           </g>
           <g class="fn" data-n="sys"><rect x="30" y="80" width="164" height="40" rx="10"/><text x="112" y="105" text-anchor="middle">HR system</text></g>
           <g class="fn" data-n="sys itsm"><rect x="30" y="128" width="164" height="40" rx="10"/><text x="112" y="153" text-anchor="middle">IT service desk</text></g>
@@ -463,8 +463,8 @@
 
       <ul class="truth reveal" aria-label="What is real and what is simulated in this use case">
         <li class="real"><b>Real</b>Identity checks, policy decisions, approvals, repeats, the ledger, the tested definitions</li>
-        <li class="sim"><b>Simulated</b>The four systems (synthetic data) and the ticket itself (a line in a file when captured; now a dry run through the gateway's webhook connector)</li>
-        <li class="sim"><b>Stand-in</b>The approver's tool: a command line when captured; the gateway now also serves an approval page</li>
+        <li class="sim"><b>Simulated</b>The four systems (synthetic data) and the ticket itself (a dry run through the gateway's webhook connector)</li>
+        <li class="sim"><b>Stand-in</b>The approver's tool in this run: a command line. The gateway also serves an approval page</li>
         <li class="open"><b>Not built</b>Connections to Workday or ServiceNow, and actions about a named employee</li>
       </ul>
     </article>

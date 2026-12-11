@@ -1,10 +1,10 @@
 === Onboarding unblocker ===
-identity: onboarding.agent@example.com   gateway: http://aoa-gateway:8080   evidence: ontology
+identity: onboarding.agent@example.com   gateway: http://aoa-gateway:8080   evidence: ontology   trace: 78f1615f0257d281ac671e72cade7db1
 
 [Tier 3] 1 approved action(s) to carry out
 
   onboarding_queue_escalation: HRIS  2 overdue task(s)
     approved by people.approver@example.com: Raise it with the HR systems team
-    -> executed (simulated ticket in the owning system's queue; see var/agent/executed_actions.jsonl)
+    -> executed by the gateway (dry run: would POST to tickets.example)
 
 still waiting for a human: 2   rejected: 1

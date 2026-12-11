@@ -1,6 +1,6 @@
-# How both videos should look, sound and be cut
+# How the videos should look, sound and be cut
 
-This applies to both videos. Each script adds only what is specific to it.
+This applies to all three videos. Each script adds only what is specific to it.
 
 ## The viewer
 
@@ -71,7 +71,8 @@ Dark frames (terminal `#0c0c0c`, editor `#1e1e1e`) sit on the paper background a
 | When | Label on screen |
 | --- | --- |
 | Any sketch frame (`code-sketch-*`) and the whole Databricks section built on them | "Sketch. Not run by this project." for as long as it is on screen |
-| The first time an action is "carried out" | "Simulated: writes a line to a file" |
+| The first time an action is "carried out" in videos 0 and 1 | "Dry run: the gateway records the ticket it would send" |
+| The first time an action is "carried out" in video 2 (captures of 10 December 2026) | "Simulated: writes a line to a file" |
 | The first time the warehouse or its numbers appear | "Synthetic data: a fictional company" |
 | Any B-roll that could be mistaken for the product | Do not use it. See below |
 | End card | The repository address, the website address, and "An independent open-source project. Not affiliated with NVIDIA or Databricks." |

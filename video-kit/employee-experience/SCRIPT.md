@@ -2,32 +2,34 @@
 
 **Working title on screen:** Agents propose. Proof and policy decide.
 **Subtitle:** A decision layer for agents that act across employee systems
-**Running time:** about 9:02 (1258 words of narration)
+**Running time:** about 9:47 (1371 words of narration)
 **Viewer:** someone building agents that act across HR, IT, identity and learning systems. Their question is: how do I let an agent act across these systems without it doing damage, and how do I scale that to many workflows?
 **The one thing they should remember:** the agent proposes; a gateway decides from a tested definition and the owner's written limits; and the agent is given more freedom only from a record of how people ruled.
 
-Read `../STYLE.md` first. Asset paths below are relative to `video-kit/`. Every figure in the narration comes from the captures in `employee-experience/terminal/`.
+This is the second of three videos. Video 0 (`../intro/SCRIPT.md`) explains what an ontology is, what NVIDIA Auto Ontology does and what this project adds; this one assumes it, recaps it in one scene (A3), and shows a real run. It also works on its own.
+
+Read `../STYLE.md` first. Asset paths below are relative to `video-kit/`. Every figure in the narration comes from the captures in `employee-experience/terminal/`, made on 11 December 2026 (see `../README.md`).
 
 ## Scene list
 
 | Scene | Starts at | Length | Words |
 | --- | --- | --- | --- |
 | A1. Cold open: four systems, no owner | 0:00 | 29 s | 66 |
-| A2. The three questions | 0:29 | 40 s | 93 |
-| A3. What it is built on | 1:09 | 38 s | 87 |
-| A4. The design: one door, three files | 1:47 | 45 s | 104 |
-| A5. Proof: what "overdue" means | 2:32 | 54 s | 127 |
-| A6. Policy: the owner's limits, as tested code | 3:26 | 53 s | 124 |
-| A7. The agent runs | 4:19 | 38 s | 88 |
-| A8. A person rules | 4:57 | 35 s | 80 |
-| A9. Run it again | 5:32 | 48 s | 113 |
-| A10. Earning autonomy | 6:20 | 58 s | 136 |
-| A11. How it was built | 7:18 | 49 s | 114 |
-| A12. What this is, honestly | 8:07 | 35 s | 82 |
-| A13. Close | 8:42 | 20 s | 44 |
-| **Whole video** | | **9:02** | **1258** |
+| A2. The three questions | 0:29 | 37 s | 86 |
+| A3. What it is built on | 1:06 | 27 s | 61 |
+| A4. The design: one door, three files | 1:33 | 45 s | 104 |
+| A5. Proof: what "overdue" means | 2:17 | 54 s | 127 |
+| A6. Policy: the owner's limits, as tested code | 3:11 | 79 s | 187 |
+| A7. The agent runs | 4:30 | 49 s | 115 |
+| A8. A person rules | 5:19 | 52 s | 123 |
+| A9. Run it again | 6:12 | 48 s | 113 |
+| A10. Earning autonomy | 7:00 | 59 s | 139 |
+| A11. How it was built | 7:59 | 49 s | 114 |
+| A12. What this is, honestly | 8:48 | 40 s | 92 |
+| A13. Close | 9:27 | 20 s | 44 |
+| **Whole video** | | **9:47** | **1371** |
 
-Times assume 145 words a minute and a pause of a second and a half between scenes. They are computed from the narration below, so they move if the narration is edited; a recorded voice will change them again.
+Times assume 145 words a minute and a pause of a second and a half between scenes. They are computed from the narration below, so they move if the narration is edited; your recorded voice will change them again, and the video is cut to your recording.
 
 ## The scenes
 
@@ -50,13 +52,13 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 ### A2. The three questions
 
-**Time:** starts 0:29, runs about 40 seconds (93 words)
+**Time:** starts 0:29, runs about 37 seconds (86 words)
 
 > That is a good job for an AI agent. It can look across all four systems every hour and never get bored.
 >
 > But noticing is the easy half. The moment the agent wants to do something about it, three questions arrive. Is the number it acted on right? Who said it was allowed to? And afterwards, can anyone show why it happened?
 >
-> We built this project to answer those three questions. We call it a decision layer for enterprise agents, and the idea fits in one line: agents propose; proof and policy decide.
+> This video follows one agent through all three, in a real run. The idea fits in one line: agents propose; proof and policy decide.
 
 **Picture**
 1. `MG-A1` continues: a small agent marker sweeps across the four tiles.
@@ -67,26 +69,22 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 ### A3. What it is built on
 
-**Time:** starts 1:09, runs about 38 seconds (87 words)
+**Time:** starts 1:06, runs about 27 seconds (61 words)
 
-> We did not start from nothing. NVIDIA publishes an open-source project called Auto Ontology. Point it at a warehouse full of cryptic column names, and it drafts a business glossary: what each table means, what each column holds, and how the tables join.
+> Underneath is NVIDIA Auto Ontology, used exactly as published. From our sample HR tables, with their cryptic column names, it drafted the business terms: Employee Master, Onboarding Task, Enrollment, and the joins between them.
 >
-> Here is what it produced from our sample data. Eight business terms, with the joins between them inferred. Employee Master. Onboarding Task. Enrollment.
->
-> We use it exactly as published, pinned to one version, with not one line changed. Everything we added sits around it.
+> That tells an agent what the tables mean. It does not tell the agent what it is allowed to do. That is the part this project adds.
 
 **Picture**
-1. `shared/site/site-decoder-1-cryptic.png`, then cut to `shared/site/site-decoder-2-ontology.png`: the same table before and after.
-2. `shared/ui/ui-02-glossary.png`, slow push-in. Caption: "NVIDIA Auto Ontology, as published".
-3. `shared/ui/ui-graph-2-terms.png`: highlight the left cluster: Employee Master and the three terms joined to it.
-4. `shared/ui/ui-term-onboarding-task.png` for 3 seconds.
-5. `shared/diagrams/architecture-overview.png`: dim everything except the box labelled NVIDIA Auto Ontology, then bring up what surrounds it.
+1. `shared/ui/ui-graph-2-terms.png`: highlight the left cluster, Employee Master and the terms joined to it. Caption: "NVIDIA Auto Ontology, as published".
+2. `shared/ui/ui-term-onboarding-task.png` for 3 seconds.
+3. `shared/diagrams/architecture-overview.png`: dim everything except the box labelled NVIDIA Auto Ontology, then bring up what surrounds it on "the part this project adds".
 
-**Text on screen:** "8 terms, 57 column descriptions, 7 inferred joins" and, first time data appears, "Synthetic data: a fictional company".
+**Text on screen:** "Synthetic data: a fictional company" (first time data appears)
 
 ### A4. The design: one door, three files
 
-**Time:** starts 1:47, runs about 45 seconds (104 words)
+**Time:** starts 1:33, runs about 45 seconds (104 words)
 
 > Here is the whole design. The four systems of record load into a warehouse. Auto Ontology reads it, with permission to select and nothing else.
 >
@@ -101,11 +99,11 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 **Text on screen:** `semantic-packs/employee_experience.yaml` / `policies/people_actions.yaml` / `workflows/onboarding_unblocker.yaml`
 
-**Notes:** the arrow from the agent to the IT service desk is the simulated part. Draw it dashed, with the label "Simulated here".
+**Notes:** the dotted arrow from the gateway to the IT service desk, "4. carry out (a dry run here)", is the part that does not reach a real system. Keep it dotted and keep its label.
 
 ### A5. Proof: what "overdue" means
 
-**Time:** starts 2:32, runs about 54 seconds (127 words)
+**Time:** starts 2:17, runs about 54 seconds (127 words)
 
 > Start with the number. What does "overdue" mean? In this warehouse there is no overdue status. Overdue means a task that is still pending and past its due date.
 >
@@ -115,7 +113,7 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 **Picture**
 1. `employee-experience/frames/code-pack-guard.png`: highlight the two `require` lines.
-2. Type the command `.\scripts\verify_packs.ps1`, then `employee-experience/frames/term-a01-verify-packs-p1.png` (page 1 carries the command; page 2 carries every result line down to "All certified KPIs verified.").
+2. Type the command `.\scripts\verify_packs.ps1`, then `employee-experience/frames/term-a01-verify-packs-p1.png`.
 3. Highlight the line `trap: filters on a status value that does not exist -> {overdue_tasks: 0} (certified: {overdue_tasks: 22})`.
 4. Highlight the line `trap: treats every pending task as overdue -> {sys_src_cd: HRIS, overdue_tasks: 17 ...} (certified: {sys_src_cd: IDP, overdue_tasks: 11 ...})`.
 5. Motion graphic `MG-A3`: "0 / 22" and "HR system: 17 / Identity: 11", wrong figure in red, certified figure in green.
@@ -125,67 +123,71 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 ### A6. Policy: the owner's limits, as tested code
 
-**Time:** starts 3:26, runs about 53 seconds (124 words)
+**Time:** starts 3:11, runs about 79 seconds (187 words)
 
-> Next, the limits. This file was written for the People Operations owner to read. Up to five overdue tasks in one system is a slip, and the agent may flag it alone. More than five is a backlog, and a person looks at it. A ticket that would name an employee always goes to a person. No more than three tickets a day. And one ticket per system, however often the agent runs.
+> Next, the limits. This file was written for the People Operations owner to read. Up to five overdue tasks in one system is a slip, and the agent may raise it alone. More than five is a backlog, and a person looks at it. A ticket that would name an employee always goes to a person. No more than three tickets a day. And one ticket per system, however often the agent runs.
 >
-> One more line: mode, shadow. The action is new, so for now a person rules on everything, and the gateway records what it would have done.
+> Three more lines matter. A proposal must cite the certified backlog, as the gateway itself counted it. A request nobody rules on expires after seventy-two hours. And the ticket is raised by the gateway, through a connector, never by the agent. For now, that connector is a dry run.
 >
-> Every one of those limits has a test scenario in the same file. If a limit is never tripped by a scenario, the build fails.
+> And one word at the top: shadow. The action is new, so for now a person rules on everything, and the gateway records what it would have done.
+>
+> Every one of those limits has a test scenario in the same file. Across the three actions in this project, that is fifty-four checks, and if a limit is never tripped by a scenario, the build fails.
 
 **Picture**
-1. `employee-experience/frames/code-policy-action-p1.png` for 2 seconds (the action, who may propose it, who approves), then `employee-experience/frames/code-policy-action-p2.png`, which shows lines 19 to 48 and so carries every line read aloud. Highlight, in step with the narration: `max: 5` (line 33), `names_individuals ... equals: false` (lines 38 to 40), `daily_count ... max: 3` (lines 41 and 42), `duplicate ... same: [system]` (lines 44 to 46), then `mode: shadow` (line 19).
-2. `employee-experience/frames/code-policy-scenarios-p1.png` for 3 seconds.
-3. Type `.\scripts\verify_policies.ps1`, then `employee-experience/frames/term-a02-verify-policies-p3.png`: highlight the last line, "All policy scenarios pass and every bound is exercised."
-4. `employee-experience/frames/term-a03-verify-workflows.png`: highlight the four rehearsal lines under `onboarding_unblocker`.
+1. `employee-experience/frames/code-policy-action-p1.png` (lines 17 to 46): show it for 2 seconds (the action, who may propose it, who approves), then cut to `employee-experience/frames/code-policy-action-p2.png` (lines 37 to 66). Highlight, in step with the narration: `max: 5` (line 39), `names_individuals ... equals: false` (lines 44 to 46), `daily_count ... max: 3` (lines 47 and 48), `duplicate ... same: [system]` (lines 50 to 52), `answers ... Onboarding Backlog by System` (lines 57 to 59), `expires_after_hours: 72` (line 61), `execute ... dry_run: true` (lines 62 to 66).
+2. On "one word at the top", cut back to `code-policy-action-p1.png` and highlight `mode: shadow` (line 25).
+3. `employee-experience/frames/code-policy-scenarios-p1.png` for 3 seconds.
+4. Type `.\scripts\verify_policies.ps1`, then `employee-experience/frames/term-a02-verify-policies-p5.png`: highlight the last line, "All policy scenarios pass and every bound is exercised."
+5. `employee-experience/frames/term-a03-verify-workflows.png`: highlight the four rehearsal lines under `onboarding_unblocker`.
 
-**Text on screen:** "Limits written by the owner. Not in a prompt." then "3 actions, 33 checks"
+**Text on screen:** "Limits written by the owner. Not in a prompt." then "3 actions, 54 checks"
 
-**Notes:** the line numbers are the ones printed in the frames. Check them against the frame before drawing a highlight.
+**Notes:** the line numbers are the ones printed in the frames. Check them against the frame before drawing a highlight; long lines do not wrap in these frames, but verify anyway.
 
 ### A7. The agent runs
 
-**Time:** starts 4:19, runs about 38 seconds (88 words)
+**Time:** starts 4:30, runs about 49 seconds (115 words)
 
-> Now run the agent. It finds four backlogs. Identity: eleven overdue tasks. The service desk: five. Learning: four. HR: two.
+> Now run the agent. First it asks the gateway for the certified backlog. Identity: eleven overdue tasks. The service desk: five. Learning: four. HR: two.
 >
-> It proposes four tickets, and attaches the SQL behind each. Then the gateway decides, not the agent.
+> It proposes four tickets, each citing that answer. Then the gateway decides, not the agent. It checks the figures against the certified result, and the proposal against the owner's limits.
 >
-> The identity backlog is over the limit of five, so it goes to a person. The other three are inside every limit. Policy would have let them run. But the action is in shadow mode, so they wait for a person too, and the gateway notes what it would have done.
+> The identity backlog is over the limit of five, so it goes to a person. The other three are inside every limit. Policy would have let them run. But the action is in shadow mode, so they wait for a person too, and the gateway notes what it would have done. Each request expires in seventy-two hours if nobody rules.
 
 **Picture**
 1. Type `.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql`.
 2. `employee-experience/frames/term-a04-run-agent-p1.png`: highlight the four `finding:` lines one at a time. `MG-A1` returns as a small inset with the real counts filling in: 11, 5, 4, 2.
 3. Highlight the IDP block: `decision: ESCALATE` and "11 overdue tasks in one system is a backlog, not a slip; the autonomous limit is 5."
 4. Highlight an ITSM line: "Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy."
-5. `employee-experience/frames/term-a04-run-agent-p2.png` briefly for the remaining two.
-6. Four `ESCALATE` badges settle beside the four tiles.
+5. Highlight "expires 2026-12-14T22:20:33Z" at the end of a `-> [Tier 3]` line.
+6. `employee-experience/frames/term-a04-run-agent-p2.png` briefly for the remaining two.
+7. Four `ESCALATE` badges settle beside the four tiles.
 
 **Text on screen:** "The gateway decides. The agent does not."
 
 ### A8. A person rules
 
-**Time:** starts 4:57, runs about 35 seconds (80 words)
+**Time:** starts 5:19, runs about 52 seconds (123 words)
 
-> Here is the approver's queue. Each request carries its numbers, its reason, and whether policy would have allowed it.
+> Here is the approver's queue. Each request carries its numbers, the answer it cites, its reason, and whether policy would have allowed it.
 >
-> The approver is a separate account with a separate role. The gateway refuses a ruling from the agent, from anyone without the approver role, and from whoever made the proposal.
+> The approver is a separate account with a separate role. The gateway refuses a ruling from the agent, from anyone without the approver role, and from whoever made the proposal. Approvers can rule at a command line, as here, or sign in to an approval page the gateway serves.
 >
-> We approve the HR ticket, and reject the learning one, because that team is already on it. The agent resumes, and carries out exactly one action: the one that was approved.
+> We approve the HR ticket, and reject the learning one, because that team is already on it. Then exactly one action is carried out, the approved one, and the gateway carries it out, not the agent. Here that is a dry run: the gateway records the ticket it would have sent.
 
 **Picture**
-1. `employee-experience/frames/term-a05-approve-list-p1.png`: highlight "people.approver@example.com: 4 waiting", then one request and its `[shadow: policy would have allowed this]` tag.
-2. B-roll `BR-A3` (a person reading a short list), 3 seconds, under the second paragraph. Or `shared/diagrams/sequence-propose-decide-approve.png`.
+1. `employee-experience/frames/term-a05-approve-list-p1.png`: highlight "people.approver@example.com: 4 waiting", then one request: its `evidence_answers` entry, its `[shadow: policy would have allowed this]` tag, and "once approved, the gateway carries it out (its connector), not the agent".
+2. `shared/approvals/approvals-queue.png` in a browser frame, 3 seconds, on "an approval page the gateway serves". Caption: "The gateway's approval page (from a test run)".
 3. `employee-experience/frames/term-a06-approve.png`, then `employee-experience/frames/term-a07-reject.png`.
-4. `employee-experience/frames/term-a08-resume.png`: highlight "-> executed (simulated ticket in the owning system's queue ...)" and "still waiting for a human: 2   rejected: 1".
+4. `employee-experience/frames/term-a08-resume.png`: highlight "-> executed by the gateway (dry run: would POST to tickets.example)" and "still waiting for a human: 2   rejected: 1".
 
-**Text on screen:** "Nothing approves its own proposal." and, at the executed line, "Simulated: writes a line to a file".
+**Text on screen:** "Nothing approves its own proposal." and, at the executed line, "Dry run: the gateway records the ticket it would send".
 
-**Notes:** in a real installation this is a button in the tool people already use, calling the same route. The command line stands in for it. Say so in a caption if there is room: "A command line stands in for the approver's tool."
+**Notes:** the approval page frame shows a marketing request from a test run, not this run; do not zoom in on its figures or put them in a caption. The rulings in this run were made at the command line.
 
 ### A9. Run it again
 
-**Time:** starts 5:32, runs about 48 seconds (113 words)
+**Time:** starts 6:12, runs about 48 seconds (113 words)
 
 > Now the step people do not expect. Run the agent again. It is on a schedule, and the problem has not gone away, so it finds the same four backlogs and proposes the same four tickets.
 >
@@ -196,24 +198,24 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 **Picture**
 1. B-roll `BR-A4` (a clock, an office through a day), 3 seconds.
 2. The same command typed again, then `employee-experience/frames/term-a09-run-again-p1.png`.
-3. Highlight in the IDP block: "Already proposed: decision aef69eb0 for the same system IDP has been waiting for a human ... No new request was raised."
-4. `employee-experience/frames/term-a09-run-again-p2.png`: highlight in the LMS block "was rejected by people.approver@example.com", then in the HRIS block "was carried out at ...". Badges: two `ESCALATE` (same request), two `DENY`.
-5. `employee-experience/frames/code-policy-action-p2.png`: lines 44 to 46, the `duplicate` rule, for 3 seconds.
+3. Highlight in the IDP block: "Already proposed: decision 2da783f3 for the same system IDP has been waiting for a human ... No new request was raised."
+4. `employee-experience/frames/term-a09-run-again-p2.png`: highlight in the LMS block "was rejected by people.approver@example.com", then in the HRIS block "was carried out at 2026-12-11T22:21:28Z". Badges: two `ESCALATE` (same request), two `DENY`.
+5. `employee-experience/frames/code-policy-action-p2.png`: lines 50 to 52, the `duplicate` rule, for 3 seconds.
 
 **Text on screen:** "Decided once. However often the agent runs."
 
 ### A10. Earning autonomy
 
-**Time:** starts 6:20, runs about 58 seconds (136 words)
+**Time:** starts 7:00, runs about 59 seconds (139 words)
 
-> Everything you just saw is in the record. Six proposals. One approved, one rejected, two still waiting. And the line that matters: of the proposals policy would have allowed, how often did a person agree?
+> Everything you just saw is in the record. Six proposals. One approved, one rejected, two still waiting, one carried out. And the line that matters: of the proposals policy would have allowed, how often did a person agree?
 >
 > Here it is fifty percent, from two rulings, which is far too little to act on. Over a few weeks, that number becomes the case for letting the agent act alone, or the reason not to.
 >
 > And before anyone changes a limit, they can replay the change against history. This candidate policy switches shadow mode off and raises the limit from five to twelve. The replay says four proposals would be decided the same. One would now run with no person involved, and nobody has ruled on that one yet. One would now go to a person. Nothing live was touched.
 
 **Picture**
-1. Type `.\scripts\autonomy.ps1`, then `employee-experience/frames/term-a10-scorecard.png`: highlight the `shadow mode:` line last.
+1. Type `.\scripts\autonomy.ps1`, then `employee-experience/frames/term-a10-scorecard.png`: highlight the `human rulings:` line, then `carried out:`, then the `shadow mode:` line last.
 2. Motion graphic `MG-A4`: a dial marked "shadow" at one end and "enforce" at the other, needle at shadow, with "agreement 50% (2 rulings)" under it.
 3. `employee-experience/frames/term-a11-candidate.png`, then `employee-experience/frames/term-a12-replay.png`: highlight each of the three result lines as it is read.
 4. `shared/site/site-earn-live.png` then `shared/site/site-earn-candidate.png` as a closing picture of the idea.
@@ -224,7 +226,7 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 ### A11. How it was built
 
-**Time:** starts 7:18, runs about 49 seconds (114 words)
+**Time:** starts 7:59, runs about 49 seconds (114 words)
 
 > A word on how this was built, because it shaped the design. The first version was scaffolded from a design conversation, before anyone had read the upstream code. A lot of it was wrong. Our first gateway trusted a header that said who the caller was, so anyone could claim to be anyone.
 >
@@ -236,7 +238,7 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 1. `shared/site/site-gateway-2.png` (the spoofed identity being refused), captioned "Project website: the identity check as it works now".
 2. `shared/site/site-honest-status.png`, slow pan across both columns.
 3. `shared/site/site-contract-1.png` to `site-contract-4.png`, cutting on "a definition, a policy, a small agent and a contract".
-4. `employee-experience/frames/code-agent-p1.png` for 3 seconds. Caption: "The whole onboarding agent: 72 lines, no thresholds".
+4. `employee-experience/frames/code-agent-p1.png` for 3 seconds. Caption: "The whole onboarding agent: 74 lines, no thresholds".
 
 **Text on screen:** "docs/GAPS.md: what was wrong, what is fixed, what is open"
 
@@ -244,11 +246,11 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 ### A12. What this is, honestly
 
-**Time:** starts 8:07, runs about 35 seconds (82 words)
+**Time:** starts 8:48, runs about 40 seconds (92 words)
 
-> So what is this, honestly? A proof of concept that runs on one laptop. The warehouse is synthetic. The actions are simulated: "carry out" writes a line to a file. It is not connected to Workday or ServiceNow, and the approver's tool is a command line. The agent supplies its own evidence, so the check catches drift, not dishonesty. And actions about one named employee are not built.
+> So what is this, honestly? A proof of concept. The warehouse is synthetic. The ticket is a dry run: the gateway records what it would send, and nothing is connected to Workday or ServiceNow. Approver roles come from the workflow contract, not from your directory, because Auto Ontology reports no groups. Some figures, like the agent's confidence, are still the agent's own word, checked only against limits. And actions about one named employee are not built.
 >
-> What is real is the control: the identity checks, the decisions, and the record.
+> What is real is the control: the identity checks, the decisions, the approvals and the record.
 
 **Picture**
 1. Motion graphic `MG-A5`: a two-column card that fills in as each item is spoken.
@@ -256,11 +258,11 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 | Real | Not real, or not built |
 | --- | --- |
 | Identity checks on every caller | The warehouse: synthetic |
-| Policy decisions and approvals | The actions: a line in a file |
-| Recognising repeats | Workday, ServiceNow: not connected |
-| The ledger and the replay | The approver's tool: a command line |
-| Definitions, golden values, traps | Proof that evidence is honest |
-| | Actions about a named employee |
+| Policy decisions and approvals | The ticket: a dry run |
+| Figures checked against the certified result | Workday, ServiceNow: not connected |
+| Recognising repeats | Approver roles from your directory |
+| The ledger and the replay | Figures no certified answer backs, such as confidence |
+| Definitions, golden values, traps | Actions about a named employee |
 
 **Text on screen:** the card itself. Hold it for two seconds after the narration ends.
 
@@ -268,7 +270,7 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 
 ### A13. Close
 
-**Time:** starts 8:42, runs about 20 seconds (44 words)
+**Time:** starts 9:27, runs about 20 seconds (44 words)
 
 > If you are building agents that act across your employee systems, the reusable part is this. Every workflow is four files a business owner can read, behind one door that decides. The code, and the list of what is still open, are on GitHub.
 
@@ -282,7 +284,7 @@ Times assume 145 words a minute and a pause of a second and a half between scene
 - saurabh-oss.github.io/auto-ontology-accelerator
 - An independent open-source project. Not affiliated with NVIDIA or Databricks.
 
-## A shorter cut (about five minutes)
+## A shorter cut (about six and a half minutes)
 
 Keep A1, A2, A5, A7, A8, A9, A10, A12 and A13. Drop A3, A4, A6 and A11, and carry their one essential line into the scene after:
 
@@ -297,7 +299,6 @@ Each description works as a prompt for a video generator or as a stock search. F
 | --- | --- | --- | --- |
 | `BR-A1` | A1 | A tidy empty desk on a first morning. A closed laptop box, a blank lanyard, a folded welcome card with no readable text. Soft window light from the left. Slow push-in. Nobody in frame. | 4 s |
 | `BR-A2` | A1, optional | Four identical closed office doors along one corridor, seen straight on. Static, shallow depth of field. | 3 s |
-| `BR-A3` | A8 | Over the shoulder of a person at a desk reading a short printed list and ticking one line with a pen. Face not visible. Any monitor in frame is out of focus and unreadable. | 3 s |
 | `BR-A4` | A9 | Time-lapse of daylight moving across an empty open-plan office, a wall clock in the corner of the frame. | 3 s |
 | `BR-A5` | A10, optional | Close shot of a bound ledger: a hand turns one page of ruled paper. No readable writing. | 3 s |
 
@@ -316,15 +317,18 @@ Each description works as a prompt for a video generator or as a stock search. F
 
 | Statement in the narration | Source in this kit |
 | --- | --- |
-| 8 terms, 57 column descriptions, 7 inferred joins | README "Verified" table; `shared/ui/ui-graph-2-terms.png` shows "Terms 8" |
+| Terms Employee Master, Onboarding Task, Enrollment and their joins | `shared/ui/ui-graph-2-terms.png` |
 | Traps: 0 against 22; HRIS 17 against IDP 11 | `terminal/a01-verify-packs.txt` |
-| Limit 5, never name a person, 3 a day, one per system, shadow | `policies/people_actions.yaml` lines 13 to 48 (`code-policy-action`) |
-| 13 definitions, 6 traps; 3 actions, 33 checks | `terminal/a01-verify-packs.txt`, `terminal/a02-verify-policies.txt` |
-| Four findings 11, 5, 4, 2 and four ESCALATE decisions | `terminal/a04-run-agent.txt` |
-| One approved, one rejected, one carried out | `terminal/a06-approve.txt`, `a07-reject.txt`, `a08-resume.txt` |
+| Limit 5, never name a person, 3 a day, one per system, cite the certified backlog, expiry 72 hours, gateway connector in dry run, shadow | `policies/people_actions.yaml` lines 17 to 66 (`code-policy-action`) |
+| 13 definitions, 6 traps; 3 actions, 54 checks | `terminal/a01-verify-packs.txt`, `terminal/a02-verify-policies.txt` |
+| The agent asks the gateway for the certified backlog; four findings 11, 5, 4, 2; four ESCALATE decisions, each expiring | `terminal/a04-run-agent.txt`; `shared/rehearsal-record/2026-12-11-employee-experience/audit.jsonl` (the first line is the `/certified` call) |
+| Each proposal cites the answer | `terminal/a05-approve-list.txt` (`evidence_answers`) |
+| Rulings refused from the agent, a non-approver, or the proposer | `docs/WORKFLOWS.md`; gateway tests listed in README "What has been verified" |
+| Approval page | `shared/approvals/approvals-queue.png`; `docs/PRODUCTION.md`, "The approval page" |
+| One approved, one rejected; carried out by the gateway as a dry run | `terminal/a06-approve.txt`, `a07-reject.txt`, `a08-resume.txt` |
 | Second run: two folded, two refused | `terminal/a09-run-again.txt` |
-| Six proposals, agreement 50% | `terminal/a10-scorecard.txt` |
+| Six proposals, one carried out, agreement 50% | `terminal/a10-scorecard.txt` |
 | Replay: 4 the same, 1 newly unattended and not yet ruled on, 1 newly to a person | `terminal/a12-replay.txt` |
 | First version scaffolded before reading upstream; the header was trusted | `docs/GAPS.md` opening; project website, "The trust model" |
-| Second workflow added with no gateway change | `docs/DEMO.md`, Track A step 8 |
-| The limits in A12 | `docs/DEMO.md`, "What is real and what is simulated" and Track A questions |
+| Second workflow added with no gateway change; the agent is 74 lines | `docs/DEMO.md`; `agents/onboarding_unblocker_agent.py` |
+| The limits in A12 | `docs/GAPS.md` (R9, R9b, R9c); `docs/DEMO.md`, "What is real and what is simulated" |

@@ -5,9 +5,10 @@ sequenceDiagram
   participant H as Human approver
   A->>G: question, as the agent's own identity
   G->>O: forwarded if identity and budget pass
-  O-->>A: answer, SQL, rows
-  A->>G: POST /policy/evaluate {action, params, evidence_sql}
-  Note over G: a repeat is answered with the earlier decision<br/>limits from policies/*.yaml<br/>evidence checked against pack guards<br/>proposal recorded in the ledger
+  O-->>G: answer, SQL, rows
+  G-->>A: the same, and its id (x-aoa-answer-id), kept in the ledger
+  A->>G: POST /policy/evaluate {action, params, evidence_answers}
+  Note over G: a repeat is answered with the earlier decision<br/>limits from policies/*.yaml<br/>cited answers compared with certified SQL<br/>their SQL checked against pack guards<br/>proposal recorded in the ledger
   alt inside every limit, mode enforce
     G-->>A: AUTO_EXECUTE
     A->>A: carry out the action

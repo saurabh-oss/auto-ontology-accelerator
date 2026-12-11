@@ -1,4 +1,3 @@
-
 marketing_budget_guard  (Campaign budget guard; owner: marketing-operations)
   ok    contract, pack, policy and identities agree
   ok    rehearsal: the campaign whose return collapsed loses one week of its spend increase, unattended

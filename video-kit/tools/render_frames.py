@@ -4,6 +4,8 @@ from playwright.sync_api import sync_playwright
 
 W, H, SCALE = 1920, 1080, 2
 REPO, KIT = Path('/w'), Path('/k')
+# Which parts to render: any of employee-experience, semantic-layer, shared (the diagrams). Default: all.
+TRACKS = sys.argv[1:] or ['employee-experience', 'semantic-layer', 'shared']
 FONT = '"Cascadia Mono","Cascadia Code","DejaVu Sans Mono","Liberation Mono",monospace'
 LINE, SIZE = 32, 21
 BAR, PAD = 46, 26
@@ -69,7 +71,7 @@ with sync_playwright() as p:
     page = ctx.new_page()
 
     # ---- terminal frames --------------------------------------------------
-    for track in ('employee-experience', 'semantic-layer'):
+    for track in [t for t in ('employee-experience', 'semantic-layer') if t in TRACKS]:
         tdir, fdir = KIT / track / 'terminal', KIT / track / 'frames'
         fdir.mkdir(exist_ok=True)
         for row in (tdir / 'commands.tsv').read_text(encoding='utf-8').splitlines():
@@ -85,9 +87,9 @@ with sync_playwright() as p:
         return (REPO / path).read_text(encoding='utf-8').splitlines()[a - 1:b]
     CODE = [
         ('employee-experience', 'code-contract', 'workflows/onboarding_unblocker.yaml', 6, 43, 'yaml', ''),
-        ('employee-experience', 'code-policy-action', 'policies/people_actions.yaml', 13, 48, 'yaml', ''),
-        ('employee-experience', 'code-policy-scenarios', 'policies/people_actions.yaml', 49, 107, 'yaml', ''),
-        ('employee-experience', 'code-agent', 'agents/onboarding_unblocker_agent.py', 24, 72, 'python', ''),
+        ('employee-experience', 'code-policy-action', 'policies/people_actions.yaml', 17, 66, 'yaml', ''),
+        ('employee-experience', 'code-policy-scenarios', 'policies/people_actions.yaml', 94, 173, 'yaml', ''),
+        ('employee-experience', 'code-agent', 'agents/onboarding_unblocker_agent.py', 24, 74, 'python', ''),
         ('employee-experience', 'code-pack-guard', 'semantic-packs/employee_experience.yaml', 20, 29, 'yaml', ''),
         ('employee-experience', 'code-pack-metric', 'semantic-packs/employee_experience.yaml', 105, 132, 'yaml', ''),
         ('semantic-layer', 'code-pack-guard', 'semantic-packs/marketing_kpis.yaml', 24, 38, 'yaml', ''),
@@ -96,7 +98,7 @@ with sync_playwright() as p:
         ('semantic-layer', 'code-pack-spend-ramp-certified', 'semantic-packs/marketing_kpis.yaml', 142, 175, 'yaml', ''),
         ('semantic-layer', 'code-policy-action', 'policies/marketing_actions.yaml', 36, 77, 'yaml', ''),
     ]
-    for track, cid, path, a, b, lang, badge in CODE:
+    for track, cid, path, a, b, lang, badge in [c for c in CODE if c[0] in TRACKS]:
         fdir = KIT / track / 'frames'
         made, _ = shoot_paged(page, code_doc(path, excerpt(path, a, b), a, lang, badge), str(fdir / cid))
         manifest.append({'track': track, 'kind': 'code', 'id': cid, 'source': f'{path} lines {a}-{b}', 'frames': [f'frames/{m}' for m in made]})
@@ -106,7 +108,7 @@ with sync_playwright() as p:
         ('code-sketch-metric-view', 'sketch/databricks_metric_view.sql', 'databricks_metric_view.sql', 'sql', 1, 99, 'Sketch · not run by this project'),
         ('code-sketch-pack-entry', 'sketch/kpi_pack_calling_metric_view.yaml', 'kpi_pack_calling_metric_view.yaml', 'yaml', 1, 99, 'Sketch · not run by this project'),
     ]
-    for cid, rel, title, lang, a, b, badge in EXTRA:
+    for cid, rel, title, lang, a, b, badge in (EXTRA if 'semantic-layer' in TRACKS else []):
         lines = (KIT / 'semantic-layer' / rel).read_text(encoding='utf-8').splitlines()[a - 1:b]
         made, _ = shoot_paged(page, code_doc(title, lines, a, lang, badge), str(KIT / 'semantic-layer' / 'frames' / cid))
         manifest.append({'track': 'semantic-layer', 'kind': 'code', 'id': cid, 'source': f'video-kit/semantic-layer/{rel}', 'frames': [f'frames/{m}' for m in made]})
@@ -118,7 +120,7 @@ with sync_playwright() as p:
     DIAGRAMS = [('docs/DEMO.md', 0, 'architecture-employee-experience'), ('docs/DEMO.md', 1, 'architecture-semantic-layer-databricks'),
                 ('README.md', 0, 'architecture-overview'), ('docs/WORKFLOWS.md', 0, 'sequence-propose-decide-approve'),
                 ('docs/ENTERPRISE_ADOPTION.md', 0, 'interchange-ossie')]
-    for path, index, name in DIAGRAMS:
+    for path, index, name in (DIAGRAMS if 'shared' in TRACKS else []):
         src = re.findall(r"```mermaid\n(.*?)```", (REPO / path).read_text(encoding='utf-8'), re.S)[index]
         doc = ('<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#fff} #g{padding:60px;display:flex;justify-content:center} #g svg{width:1800px;max-width:none;height:auto}</style>'
                '<body><div id="g"></div><script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";'
@@ -132,5 +134,6 @@ with sync_playwright() as p:
         manifest.append({'track': 'shared', 'kind': 'diagram', 'id': name, 'source': f'{path} (mermaid block {index + 1})', 'frames': [f'diagrams/{name}.png']})
         print('diagram', name)
 
-    (KIT / 'shared' / 'manifest-part1.json').write_text(json.dumps(manifest, indent=1), encoding='utf-8')
+    part = 'manifest-part1.json' if len(TRACKS) == 3 else 'manifest-part1.' + '+'.join(TRACKS) + '.json'
+    (KIT / 'shared' / part).write_text(json.dumps(manifest, indent=1), encoding='utf-8')
     browser.close()

@@ -1,4 +1,3 @@
-
 employee_experience.yaml  (employee_experience)
   ok    Active Headcount
   ok    Onboarding Completion Rate

@@ -76,7 +76,7 @@ flowchart LR
   gw["Gateway<br/>identity, policy, ledger"] --> ao
   agent -- "2. proposal + its SQL" --> gw
   owner["People Ops approver"] -- "3. ruling" --> gw
-  agent -- "4. carry out, report" --> itsm
+  gw -. "4. carry out (a dry run here)" .-> itsm
   pack[("KPI pack<br/>what 'overdue' means")] -.-> ao
   pack -. "guard rule" .-> gw
   policy[("Policy file<br/>limits, shadow mode")] -.-> gw
@@ -87,7 +87,7 @@ What to say about it:
 
 - **One door.** The agent never touches a system or the warehouse directly. It asks questions and proposes actions through the gateway, as its own named, non-admin identity.
 - **Three files a business owner can read** hold everything specific to this workflow: what "overdue" means, what the agent may do alone, and who approves the rest. The gateway has no code that knows about onboarding.
-- **The dotted arrow to the IT service desk is the part that is simulated.** Here "carry out" writes a line to a file. In their stack it is a call to ServiceNow, Workday or whichever system owns the action, made only for a decision the gateway reports as executable.
+- **The dotted arrow to the IT service desk is the part that is a dry run.** The gateway, not the agent, carries out an approved action through its webhook connector, once per decision. Here the connector is set to `dry_run` and records what it would send. In their stack its URL is ServiceNow, Workday or whichever system owns the action.
 
 ### Steps
 

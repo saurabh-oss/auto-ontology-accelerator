@@ -24,7 +24,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(1500)
     snap(page, 'site-00-hero', 'Top of the website: positioning line and the gateway check loop')
 
-    for sid in ['basics', 'problem', 'adds', 'architecture', 'gateway', 'policy', 'workflows', 'model-gate', 'quickstart', 'status']:
+    for sid in ['basics', 'problem', 'why', 'adds', 'usecases', 'architecture', 'gateway', 'policy', 'workflows', 'model-gate', 'quickstart', 'status']:
         page.evaluate("(s) => { const e = document.getElementById(s); window.scrollTo(0, e.getBoundingClientRect().top + window.scrollY - 70) }", sid)
         page.wait_for_timeout(400)
         snap(page, f'site-section-{sid}', f'Start of the "{sid}" section')

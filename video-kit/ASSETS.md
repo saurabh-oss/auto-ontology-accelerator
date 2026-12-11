@@ -10,16 +10,16 @@ Real output, in the order it was run. The text of each capture is in the `termin
 
 | Id | Command | What it shows | Frames |
 | --- | --- | --- | --- |
-| `a01-verify-packs` | `.\scripts\verify_packs.ps1` | 13 KPIs and 6 traps pass. Lines to point at: the two onboarding traps ({overdue_tasks: 0} against certified 22; HRIS 17 against certified IDP 11). | `employee-experience/frames/term-a01-verify-packs-p1.png`<br>`employee-experience/frames/term-a01-verify-packs-p2.png`<br>`employee-experience/frames/term-a01-verify-packs-full.png` (3840x2244) |
-| `a02-verify-policies` | `.\scripts\verify_policies.ps1` | 3 actions, 33 checks. Last page ends "All policy scenarios pass and every bound is exercised." | `employee-experience/frames/term-a02-verify-policies-p1.png`<br>`employee-experience/frames/term-a02-verify-policies-p2.png`<br>`employee-experience/frames/term-a02-verify-policies-p3.png`<br>`employee-experience/frames/term-a02-verify-policies-full.png` (3840x5572) |
+| `a01-verify-packs` | `.\scripts\verify_packs.ps1` | 13 KPIs and 6 traps pass. Lines to point at: the two onboarding traps ({overdue_tasks: 0} against certified 22; HRIS 17 against certified IDP 11). | `employee-experience/frames/term-a01-verify-packs-p1.png`<br>`employee-experience/frames/term-a01-verify-packs-p2.png`<br>`employee-experience/frames/term-a01-verify-packs-full.png` (3840x2180) |
+| `a02-verify-policies` | `.\scripts\verify_policies.ps1` | 3 actions, 54 checks. Last page ends "All policy scenarios pass and every bound is exercised." | `employee-experience/frames/term-a02-verify-policies-p1.png`<br>`employee-experience/frames/term-a02-verify-policies-p2.png`<br>`employee-experience/frames/term-a02-verify-policies-p3.png`<br>`employee-experience/frames/term-a02-verify-policies-p4.png`<br>`employee-experience/frames/term-a02-verify-policies-p5.png`<br>`employee-experience/frames/term-a02-verify-policies-full.png` (3840x8708) |
 | `a03-verify-workflows` | `.\scripts\verify_workflows.ps1` | 2 contracts and 6 rehearsal steps, no model involved. | `employee-experience/frames/term-a03-verify-workflows.png` |
-| `a04-run-agent` | `.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql` | First agent run on an empty ledger: 4 findings, 4 proposals, all ESCALATE (IDP over the limit of 5; ITSM, LMS, HRIS held by shadow mode). | `employee-experience/frames/term-a04-run-agent-p1.png`<br>`employee-experience/frames/term-a04-run-agent-p2.png`<br>`employee-experience/frames/term-a04-run-agent-full.png` (3840x2756) |
-| `a05-approve-list` | `.\scripts\approve.ps1 list` | The approver's queue: 4 waiting, each with its numbers, its reason and whether policy would have allowed it. | `employee-experience/frames/term-a05-approve-list-p1.png`<br>`employee-experience/frames/term-a05-approve-list-p2.png`<br>`employee-experience/frames/term-a05-approve-list-full.png` (3840x2180) |
-| `a06-approve` | `.\scripts\approve.ps1 approve 9d7aac02 --note "Raise it with the HR systems team"` | The approver approves the HRIS request (9d7aac02). | `employee-experience/frames/term-a06-approve.png` |
-| `a07-reject` | `.\scripts\approve.ps1 reject d7268170 --note "The learning team is already on it"` | The approver rejects the LMS request (d7268170). | `employee-experience/frames/term-a07-reject.png` |
-| `a08-resume` | `.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Resume` | The agent carries out only what was approved: one simulated ticket. "still waiting for a human: 2   rejected: 1". | `employee-experience/frames/term-a08-resume.png` |
+| `a04-run-agent` | `.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql` | First agent run on an empty ledger: 4 findings, 4 proposals, all ESCALATE (IDP over the limit of 5; ITSM, LMS, HRIS held by shadow mode), each expiring after 72 hours unless ruled on. | `employee-experience/frames/term-a04-run-agent-p1.png`<br>`employee-experience/frames/term-a04-run-agent-p2.png`<br>`employee-experience/frames/term-a04-run-agent-full.png` (3840x2756) |
+| `a05-approve-list` | `.\scripts\approve.ps1 list` | The approver's queue: 4 waiting, each with its numbers, the certified answer it cites, its reason, whether policy would have allowed it, when it expires, and that once approved the gateway carries it out, not the agent. | `employee-experience/frames/term-a05-approve-list-p1.png`<br>`employee-experience/frames/term-a05-approve-list-p2.png`<br>`employee-experience/frames/term-a05-approve-list-full.png` (3840x2692) |
+| `a06-approve` | `.\scripts\approve.ps1 approve 167d5e64 --note "Raise it with the HR systems team"` | The approver approves the HRIS request (167d5e64). | `employee-experience/frames/term-a06-approve.png` |
+| `a07-reject` | `.\scripts\approve.ps1 reject 5bbdcf7a --note "The learning team is already on it"` | The approver rejects the LMS request (5bbdcf7a). | `employee-experience/frames/term-a07-reject.png` |
+| `a08-resume` | `.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Resume` | Only what was approved is carried out, and by the gateway: "executed by the gateway (dry run: would POST to tickets.example)". "still waiting for a human: 2   rejected: 1". | `employee-experience/frames/term-a08-resume.png` |
 | `a09-run-again` | `.\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql` | Second agent run: IDP and ITSM answered with the request already waiting; LMS refused (rejected); HRIS refused (already carried out). | `employee-experience/frames/term-a09-run-again-p1.png`<br>`employee-experience/frames/term-a09-run-again-p2.png`<br>`employee-experience/frames/term-a09-run-again-full.png` (3840x3012) |
-| `a10-scorecard` | `.\scripts\autonomy.ps1` | Autonomy scorecard after the rulings: proposed 6; approved 1, rejected 1, pending 2; proposed again 2 folded and 2 refused; shadow agreement 50%. | `employee-experience/frames/term-a10-scorecard.png` |
+| `a10-scorecard` | `.\scripts\autonomy.ps1` | Autonomy scorecard after the rulings: proposed 6; approved 1, rejected 1, pending 2, expired 0; executed 1; proposed again 2 folded and 2 refused; shadow agreement 50%. | `employee-experience/frames/term-a10-scorecard.png` |
 | `a11-candidate` | `.\scripts\demo.ps1 candidate` | Writes a candidate policy: mode enforce, backlog limit 12. | `employee-experience/frames/term-a11-candidate.png` |
 | `a12-replay` | `.\scripts\autonomy.ps1 replay var\candidate` | Replays the candidate against the record: 4 decided the same, 1 would newly run unattended, 1 would newly go to a human. | `employee-experience/frames/term-a12-replay.png` |
 
@@ -30,9 +30,9 @@ Excerpts of the repository's own files with their real line numbers.
 | Id | Source | What it shows | Frames |
 | --- | --- | --- | --- |
 | `code-contract` | workflows/onboarding_unblocker.yaml lines 6-43 | The workflow contract: decision, owner, agent identity, approver, pack, action, rehearsal. | `employee-experience/frames/code-contract-p1.png`<br>`employee-experience/frames/code-contract-p2.png`<br>`employee-experience/frames/code-contract-full.png` (3840x2628) |
-| `code-policy-action` | policies/people_actions.yaml lines 13-48 | The action as the People Ops owner declared it: limit of 5, confidence floor, never name a person, 3 a day, one per system, mode shadow. | `employee-experience/frames/code-policy-action-p1.png`<br>`employee-experience/frames/code-policy-action-p2.png`<br>`employee-experience/frames/code-policy-action-full.png` (3840x2500) |
-| `code-policy-scenarios` | policies/people_actions.yaml lines 49-107 | The scenarios that exercise every limit of the action. | `employee-experience/frames/code-policy-scenarios-p1.png`<br>`employee-experience/frames/code-policy-scenarios-p2.png`<br>`employee-experience/frames/code-policy-scenarios-full.png` (3840x3972) |
-| `code-agent` | agents/onboarding_unblocker_agent.py lines 24-72 | The whole agent module. It holds no thresholds. | `employee-experience/frames/code-agent-p1.png`<br>`employee-experience/frames/code-agent-p2.png`<br>`employee-experience/frames/code-agent-full.png` (3840x3332) |
+| `code-policy-action` | policies/people_actions.yaml lines 17-66 | The action as the People Ops owner declared it: limit of 5, confidence floor, never name a person, 3 a day, one per system, mode shadow, the certified answer it must cite, expiry after 72 hours, and the gateway's webhook connector in dry run. | `employee-experience/frames/code-policy-action-p1.png`<br>`employee-experience/frames/code-policy-action-p2.png`<br>`employee-experience/frames/code-policy-action-full.png` (3840x3396) |
+| `code-policy-scenarios` | policies/people_actions.yaml lines 94-173 | The scenarios that exercise every limit of the action. | `employee-experience/frames/code-policy-scenarios-p1.png`<br>`employee-experience/frames/code-policy-scenarios-p2.png`<br>`employee-experience/frames/code-policy-scenarios-p3.png`<br>`employee-experience/frames/code-policy-scenarios-full.png` (3840x5316) |
+| `code-agent` | agents/onboarding_unblocker_agent.py lines 24-74 | The whole agent module. It holds no thresholds. | `employee-experience/frames/code-agent-p1.png`<br>`employee-experience/frames/code-agent-p2.png`<br>`employee-experience/frames/code-agent-full.png` (3840x3460) |
 | `code-pack-guard` | semantic-packs/employee_experience.yaml lines 20-29 | The guard: the filters any evidence SQL reading this table must apply. | `employee-experience/frames/code-pack-guard.png` |
 | `code-pack-metric` | semantic-packs/employee_experience.yaml lines 105-132 | Certified KPI "Onboarding Backlog by System" with its golden rows and trap. | `employee-experience/frames/code-pack-metric.png` |
 
@@ -122,6 +122,10 @@ Captured from `site/index.html`, the same page that is published. Interactive pa
 | Whole "quickstart" section, tall, for scrolling | `shared/site/site-section-quickstart-full.png` (3840x1914) |
 | Start of the "status" section | `shared/site/site-section-status.png` |
 | Whole "status" section, tall, for scrolling | `shared/site/site-section-status-full.png` (3840x2316) |
+| Start of the "why" section | `shared/site/site-section-why.png` |
+| Whole "why" section, tall, for scrolling | `shared/site/site-section-why-full.png` (3840x6674) |
+| Start of the "usecases" section | `shared/site/site-section-usecases.png` |
+| Whole "usecases" section, tall, for scrolling | `shared/site/site-section-usecases-full.png` (3840x7364) |
 | A real table with its cryptic column names | `shared/site/site-decoder-1-cryptic.png` |
 | The same table with the names and meanings Auto Ontology generated | `shared/site/site-decoder-2-ontology.png` |
 | One word, several correct numbers (customers: 2,500 / 1,604 / 1,282 / 856) | `shared/site/site-same-word.png` |
@@ -150,14 +154,20 @@ Captured from `site/index.html`, the same page that is published. Interactive pa
 | Earning autonomy: candidate policy against the recorded proposals | `shared/site/site-earn-candidate.png` |
 | Verified end to end / open and documented | `shared/site/site-honest-status.png` |
 
+## Shared: the gateway's approval page
+
+| What it shows | Frames |
+| --- | --- |
+| The gateway's approval page, signed in as an approver, with two waiting requests. Captured on 11 December 2026 from a test run of the marketing workflow (a $29,117.01 budget shift), signed in as the stack's test account mcp.smoke@example.com mapped to the marketing approver role. Not the onboarding run: its rulings were made from the command line. | `shared/approvals/approvals-queue.png` (1180x905) |
+
 ## Shared: diagrams
 
 White background, sized to their content.
 
 | Id | Source | Frames |
 | --- | --- | --- |
-| `architecture-employee-experience` | Rendered from the mermaid source in docs/DEMO.md (mermaid block 1); the .mmd file beside it is that source. | `shared/diagrams/architecture-employee-experience.png` (3840x2254) |
+| `architecture-employee-experience` | Rendered from the mermaid source in docs/DEMO.md (mermaid block 1); the .mmd file beside it is that source. | `shared/diagrams/architecture-employee-experience.png` (3840x1240) |
 | `architecture-semantic-layer-databricks` | Rendered from the mermaid source in docs/DEMO.md (mermaid block 2); the .mmd file beside it is that source. | `shared/diagrams/architecture-semantic-layer-databricks.png` (3840x1240) |
 | `architecture-overview` | Rendered from the mermaid source in README.md (mermaid block 1); the .mmd file beside it is that source. | `shared/diagrams/architecture-overview.png` (3840x1376) |
-| `sequence-propose-decide-approve` | Rendered from the mermaid source in docs/WORKFLOWS.md (mermaid block 1); the .mmd file beside it is that source. | `shared/diagrams/sequence-propose-decide-approve.png` (3840x2420) |
+| `sequence-propose-decide-approve` | Rendered from the mermaid source in docs/WORKFLOWS.md (mermaid block 1); the .mmd file beside it is that source. | `shared/diagrams/sequence-propose-decide-approve.png` (3840x2542) |
 | `interchange-ossie` | Rendered from the mermaid source in docs/ENTERPRISE_ADOPTION.md (mermaid block 1); the .mmd file beside it is that source. | `shared/diagrams/interchange-ossie.png` (3840x952) |
