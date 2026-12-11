@@ -44,7 +44,7 @@ actions:
     duplicate:                                    # one ticket per owning system, however often the agent runs
       same: [system]
       within_hours: 24
-    evidence: {required: true, certified: true}
+    evidence: {required: true, certified: true, reads: [hr_gold.fct_onb_task]}
 
     example:
       system: ITSM
@@ -99,6 +99,17 @@ actions:
             WHERE t.task_stat_cd = 'PENDING' GROUP BY t.sys_src_cd
         expect: ESCALATE
         reason: due_dt < CURRENT_DATE
+      - name: tasks due in the next 30 days are not overdue, so that evidence goes to a human
+        change:
+          evidence_sql: >-
+            SELECT t.sys_src_cd, COUNT(*) AS overdue_tasks FROM hr_gold.fct_onb_task t
+            WHERE t.task_stat_cd = 'PENDING' AND t.due_dt < CURRENT_DATE + 30 GROUP BY t.sys_src_cd
+        expect: ESCALATE
+        reason: due_dt < CURRENT_DATE
+      - name: evidence that does not read the task table goes to a human
+        change: {evidence_sql: SELECT 1}
+        expect: ESCALATE
+        reason: does not read hr_gold.fct_onb_task
       - name: more new hires than tasks is refused
         change: {new_hires_affected: 9}
         expect: DENY

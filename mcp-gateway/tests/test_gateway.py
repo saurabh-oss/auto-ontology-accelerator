@@ -75,6 +75,7 @@ actions:
     duplicate:
       same: [source_campaign, target_campaign]
       within_hours: 24
+    evidence: {required: true, certified: true, reads: [mktg_gold.fct_crm_conv]}
     example:
       source_campaign: CMP-1005
       target_campaign: CMP-1001
@@ -82,7 +83,9 @@ actions:
       source_budget_usd: 100000
       confidence_score: 0.98
       rationale: ROAS collapsed
-      evidence_sql: SELECT 1 FROM mktg_gold.fct_ad_spnd_dly
+      evidence_sql: >-
+        SELECT cmpgn_id, SUM(attr_rev_usd) FROM mktg_gold.fct_crm_conv
+        WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY 1
     scenarios:
       - {name: over the cap, change: {shift_amount_usd: 9000}, expect: ESCALATE, reason: autonomous cap}
       - {name: large share, change: {source_budget_usd: 20000}, expect: ESCALATE, reason: of the source budget}
@@ -94,6 +97,7 @@ actions:
         reason: daily limit
       - {name: twice, repeat: 2, expect: DENY, reason: Already decided}
       - {name: no evidence, remove: [evidence_sql], expect: ESCALATE}
+      - {name: evidence reads nothing, change: {evidence_sql: SELECT 1}, expect: ESCALATE, reason: does not read}
       - {name: to itself, change: {target_campaign: CMP-1005}, expect: DENY}
 """
 
@@ -278,6 +282,35 @@ def test_api_tokens_cannot_open_mcp_sessions(gateway):
     assert client.post("/mcp", json=tool_call(), headers=AGENT).json()["error"] == "mcp_requires_sign_in"
 
 
+def test_only_the_verified_credential_reaches_upstream(gateway):
+    client, upstream, _ = gateway()
+    extras = {"cookie": "better-auth.session_token=admin-session", "x-forwarded-host": "evil.example",
+              "x-aoa-verified-identity": "cfo@example.com"}
+    assert client.get("/api/semantic-compilation/status", headers={**AGENT, **extras}).status_code == 200
+    sent = upstream.forwarded[-1].headers
+    assert sent["x-api-key"] == AGENT_TOKEN and "authorization" not in sent
+    assert "cookie" not in sent and "x-forwarded-host" not in sent
+    assert sent["x-aoa-verified-identity"] == "marketing.agent@example.com"
+
+
+@pytest.mark.parametrize(
+    "credentials",
+    [
+        [("x-api-key", AGENT_TOKEN), ("x-api-key", "auto_ontology_someone_elses")],
+        [("x-api-key", AGENT_TOKEN), ("authorization", "Bearer oauth-admin")],
+        [("authorization", "Bearer oauth-ana"), ("authorization", "Bearer oauth-admin")],
+    ],
+    ids=["two api keys", "api key and bearer", "two bearers"],
+)
+def test_more_than_one_credential_is_refused(gateway, credentials):
+    client, upstream, _ = gateway()
+    before = len(upstream.forwarded)
+    headers = credentials + [("x-auto-ontology-user-id", "marketing.agent@example.com")]
+    response = client.get("/api/semantic-compilation/status", headers=headers)
+    assert response.status_code == 400 and response.json()["error"] == "ambiguous_credential"
+    assert len(upstream.forwarded) == before
+
+
 def test_client_supplied_identity_and_role_headers_never_reach_upstream(gateway):
     client, upstream, _ = gateway()
     response = client.post("/mcp", json=tool_call(), headers={**ANA, "x-agent-role": "super_admin"})
@@ -453,8 +486,80 @@ def test_certified_evidence_passes_regardless_of_formatting(gateway):
 
 def test_guards_only_apply_to_the_tables_they_name(gateway):
     client, _, _ = gateway()
-    spend_only = "SELECT cmpgn_id, SUM(spnd_amt_usd) FROM mktg_gold.fct_ad_spnd_dly GROUP BY 1"
-    assert client.post("/policy/evaluate", json=shift(evidence_sql=spend_only), headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
+    # The spend table has no guard, so its unfiltered read is fine; the revenue read is filtered.
+    both = CERTIFIED_EVIDENCE + ";\nSELECT cmpgn_id, SUM(spnd_amt_usd) FROM mktg_gold.fct_ad_spnd_dly GROUP BY 1"
+    assert client.post("/policy/evaluate", json=shift(evidence_sql=both), headers=AGENT).json()["decision"] == "AUTO_EXECUTE"
+
+
+REVENUE = "SELECT cmpgn_id, SUM(attr_rev_usd) FROM mktg_gold.fct_crm_conv c "
+
+
+@pytest.mark.parametrize(
+    "evidence, fragment",
+    [
+        ("SELECT 1", "does not read mktg_gold.fct_crm_conv"),
+        (True, "must be the text"),
+        ("SELECT cmpgn_id FROM mktg_gold.fct_ad_spnd_dly", "does not read mktg_gold.fct_crm_conv"),
+        ("WITH fct_crm_conv AS (SELECT 1 AS a) SELECT * FROM fct_crm_conv "
+         "WHERE deal_stg_cd = 'CLOSED_WON' AND attr_mdl_cd = 'LAST_TOUCH'", "does not read"),
+        ("DELETE FROM mktg_gold.fct_crm_conv", "read-only"),
+        ("SELECT * INTO copy FROM mktg_gold.fct_crm_conv WHERE deal_stg_cd = 'CLOSED_WON' "
+         "AND attr_mdl_cd = 'LAST_TOUCH'", "read-only"),
+        ("SELECT FROM WHERE (((", "could not be parsed"),
+    ],
+)
+def test_evidence_must_be_read_only_sql_that_reads_the_declared_tables(gateway, evidence, fragment):
+    client, _, _ = gateway()
+    decision = client.post("/policy/evaluate", json=shift(evidence_sql=evidence), headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE"
+    assert any(fragment in r for r in decision["reasons"]), decision["reasons"]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        REVENUE + "-- WHERE c.deal_stg_cd = 'CLOSED_WON' AND c.attr_mdl_cd = 'LAST_TOUCH'\nGROUP BY 1",
+        REVENUE + "/* WHERE c.deal_stg_cd = 'CLOSED_WON' AND c.attr_mdl_cd = 'LAST_TOUCH' */ GROUP BY 1",
+        REVENUE + "WHERE c.deal_stg_cd = 'closed_won' AND c.attr_mdl_cd = 'last_touch' GROUP BY 1",
+        REVENUE + "WHERE c.deal_stg_cd = 'CLOSED_WON' AND c.attr_mdl_cd = 'LAST_TOUCH' OR 1 = 1 GROUP BY 1",
+        REVENUE + "WHERE c.deal_stg_cd = 'CLOSED_WON' OR c.attr_mdl_cd = 'LAST_TOUCH' GROUP BY 1",
+        REVENUE + "JOIN mktg_gold.dim_cmpgn_mstr m ON m.cmpgn_id = c.cmpgn_id "
+                  "WHERE m.deal_stg_cd = 'CLOSED_WON' AND m.attr_mdl_cd = 'LAST_TOUCH' GROUP BY 1",
+        "SELECT 1 FROM t WHERE k IN (SELECT cmpgn_id FROM mktg_gold.fct_crm_conv) AND deal_stg_cd = 'CLOSED_WON' "
+        "AND attr_mdl_cd = 'LAST_TOUCH'",
+    ],
+    ids=["line comment", "block comment", "literal case", "or-true", "or", "other table", "unfiltered subquery"],
+)
+def test_certified_filters_must_really_apply(gateway, evidence):
+    """A filter only counts where it filters the guarded table's own rows."""
+    client, _, _ = gateway()
+    decision = client.post("/policy/evaluate", json=shift(evidence_sql=evidence), headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE", decision["reasons"]
+    assert any("deal_stg_cd = 'CLOSED_WON'" in r for r in decision["reasons"])
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "WITH r AS (SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv "
+        "WHERE (attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON') AND conv_dt > CURRENT_DATE - 14 "
+        "GROUP BY 1) SELECT * FROM r",
+        "SELECT m.cmpgn_id FROM mktg_gold.dim_cmpgn_mstr m LEFT JOIN mktg_gold.fct_crm_conv c "
+        "ON c.cmpgn_id = m.cmpgn_id AND c.deal_stg_cd = 'CLOSED_WON' AND c.attr_mdl_cd = 'LAST_TOUCH'",
+        'SELECT 1 FROM mktg_gold.fct_crm_conv WHERE "deal_stg_cd" = \'CLOSED_WON\' AND ATTR_MDL_CD = \'LAST_TOUCH\'',
+    ],
+    ids=["cte with extra filter", "filters on the join", "identifier case"],
+)
+def test_certified_filters_pass_however_the_query_is_arranged(gateway, evidence):
+    client, _, _ = gateway()
+    decision = client.post("/policy/evaluate", json=shift(evidence_sql=evidence), headers=AGENT).json()
+    assert decision["decision"] == "AUTO_EXECUTE", decision["reasons"]
+
+
+def test_a_certified_action_must_say_what_its_evidence_reads(gateway):
+    client, _, _ = gateway(policy_text=POLICY.replace(", reads: [mktg_gold.fct_crm_conv]", ""))
+    decision = client.post("/policy/evaluate", json=shift(), headers=AGENT).json()
+    assert decision["decision"] == "DENY" and "evidence.reads" in decision["reasons"][0]
 
 
 # -- declared actions: shape, shadow mode, scenarios ------------------------------------

@@ -30,6 +30,8 @@ USERINFO_PATH = "/api/auth/oauth2/userinfo"
 # Cheapest authenticated read upstream offers; used only to check an API token is live.
 TOKEN_PROBE_PATH = "/api/semantic-compilation/status"
 IDENTITY_HEADER = "x-auto-ontology-user-id"
+# Headers that carry a credential. A request may carry exactly one of them, once.
+CREDENTIAL_HEADERS = ("x-api-key", "authorization")
 
 
 def _csv(value: str | None) -> set[str]:
@@ -133,6 +135,15 @@ class IdentityResolver:
 
     @staticmethod
     def extract_token(headers: Any) -> str | None:
+        """The one credential on a request. More than one is refused, not chosen between:
+        the gateway would verify one while upstream might honour another."""
+        values = getattr(headers, "getlist", lambda name: [headers.get(name)] if headers.get(name) else [])
+        presented = [v for name in CREDENTIAL_HEADERS for v in values(name) if str(v or "").strip()]
+        if len(presented) > 1:
+            raise GuardrailError(
+                400, "ambiguous_credential",
+                "Send exactly one credential: one x-api-key header or one Authorization: Bearer header.",
+            )
         api_key = (headers.get("x-api-key") or "").strip()
         if api_key:
             return api_key

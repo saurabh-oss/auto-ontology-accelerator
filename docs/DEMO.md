@@ -21,7 +21,7 @@ The stack must already be built, bootstrapped and compiled ([Quickstart](../READ
 .\scripts\stack.ps1 up          # start everything; prints the web UI and gateway addresses
 .\scripts\demo.ps1 status       # gateway healthy, credentials present
 .\scripts\verify_packs.ps1      # 13 KPIs and 6 traps
-.\scripts\verify_policies.ps1   # 3 actions, 33 checks
+.\scripts\verify_policies.ps1   # 3 actions, 38 checks
 .\scripts\verify_workflows.ps1  # 2 contracts, 6 rehearsal steps
 ```
 
@@ -239,7 +239,7 @@ Say: the 11-task backlog would now be raised with no person involved, and the re
 | How do approvers work in practice? | Here, a command line. The gateway holds the queue and enforces who may rule. Connecting a chat or ticketing tool and mapping identity-provider groups to approver roles is work to do (R9). |
 | Can it act on one employee's record? | The sample action carries counts only, and a ticket that names a person always goes to a human. Actions about a named employee, and per-person data access, are not built (R2, R8). For HR data that is the main gap between this and production. |
 | How is this different from tool-call governance? | Tools such as Microsoft's Agent Governance Toolkit decide whether an agent may call a tool with given arguments. This decides whether a business action rests on the certified number and sits inside the owner's limits, and keeps the record to widen those limits from. They fit together. We have not run them together. |
-| What stops the agent lying about its evidence? | Nothing yet. The agent supplies the SQL. The check catches drift, not dishonesty (R9b). |
+| What stops the agent lying about its evidence? | Less than you would want. The SQL must parse as read-only queries, read the tables the decision rests on, and apply every certified filter where it reads a guarded table, so `SELECT 1` or a filter in a comment is escalated. But the agent still supplies the SQL, and the gateway does not run it (R9b). The agent cannot reach the ledger, the policies or another identity's token: it runs in its own container. |
 | Is it production-ready? | No. One gateway process, a file for a ledger, counters in memory, PowerShell scripts. [GAPS.md](GAPS.md) lists what is open, in priority order. |
 
 ## Track B: a semantic layer on Databricks
@@ -326,7 +326,7 @@ Decision:   ESCALATE  (id 137b56ab)
 
 Say: the amount is small and inside every limit. It was still sent to a person, because the number behind it was not computed the certified way, and the gateway names the rule that was dropped. This happened for real in this project: before the guard existed, a model-written query dropped that filter and reported ROAS as 5.53 where the certified figure is 4.05.
 
-Be straight about the limit: the check is textual. It confirms the required filters are present. It does not prove the query computes the metric, and a reworded time window gets through (GAPS, R1).
+Be straight about the limit: the check reads the SQL, not its result. It confirms the required filters apply to the table's rows. It does not prove the query computes the metric, and a reworded time window gets through (GAPS, R1).
 
 **5. Who is asking (2 min, optional).**
 

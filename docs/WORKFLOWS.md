@@ -156,7 +156,7 @@ onboarding_queue_escalation:
   duplicate:
     same: [system]
     within_hours: 24
-  evidence: {required: true, certified: true}
+  evidence: {required: true, certified: true, reads: [hr_gold.fct_onb_task]}
 ```
 
 | Key | Meaning |
@@ -169,7 +169,7 @@ onboarding_queue_escalation:
 | `auto_execute` | Limits inside which the agent may act alone. Each tests one `field`, or `ratio_pct: [a, b]` (a as a percentage of b), against `max`, `min` or `equals`. Outside any limit the proposal is `ESCALATE`, with that limit's message. |
 | `daily_total`, `daily_count` | A cap on the sum of one field, or on the number of actions, that one agent may run unattended in a UTC day. |
 | `duplicate` | `same`: the fields that identify the target, so the gateway can tell that two proposals are the same action on the same thing. `within_hours`: how long after it was carried out or rejected a repeat is refused. Name ids and codes, not free text. |
-| `evidence` | `required`: the proposal must carry `evidence_sql`. `certified`: that SQL must apply the `guards` of every pack table it reads. |
+| `evidence` | `required`: the proposal must carry `evidence_sql`. `certified`: that SQL must parse as read-only queries, and every query that reads a pack's guarded table must apply that guard's filters as `AND` conditions. `reads`: the tables (`schema.table`) the evidence must read, because the decision rests on them; required when `certified` is on. |
 | `example` | A proposal that must be auto-executed. |
 | `scenarios` | Changes to the example (`change`, `remove`, `role`) and the decision each must get (`expect`, and optionally a `reason` fragment). A scenario may propose more than once: `before` lists changes proposed first, `repeat` proposes the scenario itself several times, and `after_hours` makes the last proposal that much later. |
 
@@ -306,7 +306,7 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 
 ## Limits worth knowing
 
-- The evidence check is textual. It confirms that required filters appear in the SQL. It does not prove the SQL computes the certified metric: a reworded time window passes (GAPS, R1).
+- The evidence check reads the SQL, not its result. It confirms that the required filters apply to the guarded table's rows. It does not prove the SQL computes the certified metric: a reworded time window passes (GAPS, R1).
 - `evidence_sql` is supplied by the agent. An honest agent sends the SQL its answer came from. The check catches drift, not a dishonest agent.
 - Answers from a model vary between runs. The rehearsal uses certified SQL for that reason, so it tests the logic and the policy, not the model.
 - A repeat is recognised per agent identity and by comparing the declared target fields as text. A repeat of a waiting request keeps the first proposal's numbers (GAPS, R9d).

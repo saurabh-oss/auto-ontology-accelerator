@@ -22,14 +22,26 @@
 #   * adds the synthetic warehouse seed job and the guardrail gateway
 #   * routes every model call through a pacing proxy (aoa-model-gate), because
 #     the free build.nvidia.com tier refuses bursts above ~40 requests/minute
+#   * runs agents in their own container (aoa-agent) on an internal network that
+#     reaches only the gateway and the warehouse, holding only their own token
 
 name: aoa
+
+networks:
+  # Where agents run. Internal (no route out), and the only other members are
+  # the gateway and Postgres: an agent cannot reach upstream's backend, which
+  # trusts the identity header, or the model provider, or anything else.
+  agents:
+    internal: true
 
 services:
   postgres:
     container_name: aoa-postgres
     ports: !override
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    # On the agents network only so the offline mode (-Evidence certified-sql)
+    # can read the warehouse, as its SELECT-only role.
+    networks: [default, agents]
 
   pgadmin:
     container_name: aoa-pgadmin
@@ -150,7 +162,9 @@ services:
       postgres:
         condition: service_healthy
 
-  # On-demand toolbox (never started by `up`):
+  # On-demand toolbox for the operator (never started by `up`): bootstrap,
+  # approvals, verifiers. It holds .env and every credential, so agent code
+  # never runs here; agents run in aoa-agent below.
   #   .\scripts\stack.ps1 compose run --rm aoa-tools python tools/packs.py verify
   aoa-tools:
     build:
@@ -169,6 +183,41 @@ services:
       - ../..:/work
     working_dir: /work
 
+  # Where an agent runs (.\scripts\run_agent.ps1). Deliberately poor:
+  #   no .env: the only secret it gets is the warehouse's read-only password
+  #   one credential: run_agent.ps1 mounts that agent's own token file at
+  #     /run/aoa/credentials.json; no other token, no approver, no admin
+  #   read-only: its code, contracts and packs; it can write only var/agent
+  #     (the stand-in for the systems it acts on) and /tmp
+  #   the agents network: the gateway and the warehouse, nothing else
+  # It cannot see the decision ledger, the audit log, the agent registry or
+  # policies/ except through the gateway.
+  aoa-agent:
+    build:
+      context: ../..
+      dockerfile: tools/Dockerfile
+    image: aoa-tools:latest
+    profiles: ["run"]
+    networks: [agents]
+    environment:
+      AOA_GATEWAY_URL: http://aoa-gateway:8080
+      AOA_AGENT_CREDENTIALS: /run/aoa/credentials.json
+      PGHOST: postgres
+      PGPORT: "5432"
+      AOA_DW_DATABASE: ${AOA_DW_DATABASE:-enterprise_dw}
+      AOA_DW_READER_USER: ${AOA_DW_READER_USER:-aoa_reader}
+      AOA_DW_READER_PASSWORD: ${AOA_DW_READER_PASSWORD}
+    volumes:
+      - ../../agents:/work/agents:ro
+      - ../../workflows:/work/workflows:ro
+      - ../../semantic-packs:/work/semantic-packs:ro
+      - ../../var/agent:/work/var/agent
+    working_dir: /work
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   aoa-gateway:
     build:
       context: ../../mcp-gateway
@@ -178,6 +227,7 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${AOA_GATEWAY_PORT:-8080}:8080"
+    networks: [default, agents]
     environment:
       UPSTREAM_MCP_URL: http://auto-ontology-mcp:3003
       UPSTREAM_API_URL: http://auto-ontology-frontend:3000

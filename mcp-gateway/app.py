@@ -69,8 +69,14 @@ _HOP_BY_HOP = {
     "transfer-encoding", "upgrade", "content-length", "content-encoding",
 }
 # Never forwarded: transport headers, plus anything a client could use to assert
-# an identity or role that upstream might believe.
-_DROP_REQUEST = {"host", "content-length", "connection", "accept-encoding", IDENTITY_HEADER}
+# an identity or role that upstream might believe. Credentials are dropped too:
+# the one credential the gateway verified is put back explicitly, so upstream
+# never sees a second one (a session cookie, a duplicate token) it might prefer.
+_DROP_REQUEST = {
+    "host", "content-length", "connection", "accept-encoding", IDENTITY_HEADER,
+    "authorization", "x-api-key", "cookie", "proxy-authorization", "forwarded", "x-real-ip",
+}
+_DROP_PREFIXES = ("x-agent-", "x-aoa-", "x-forwarded-")
 
 
 def create_app(
@@ -131,8 +137,13 @@ def create_app(
     def forward_headers(request: Request, caller: Caller) -> dict[str, str]:
         headers = {
             k: v for k, v in request.headers.items()
-            if k.lower() not in _DROP_REQUEST and not k.lower().startswith("x-agent-")
+            if k.lower() not in _DROP_REQUEST and not k.lower().startswith(_DROP_PREFIXES)
         }
+        # Exactly the credential that was verified, in the form it was verified in.
+        if caller.credential == "api_token":
+            headers["x-api-key"] = caller.token
+        else:
+            headers["authorization"] = f"Bearer {caller.token}"
         # Ask for an uncompressed body so redaction can read it.
         headers["accept-encoding"] = "identity"
         headers["x-aoa-request-id"] = request.state.request_id

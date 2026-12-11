@@ -10,7 +10,7 @@ This document has two parts. [Part 1](#part-1-what-this-repository-runs) describ
 flowchart TB
   subgraph clients["Callers"]
     human["Person in an MCP client<br/>(Claude Code, Cursor, Claude Desktop)"]
-    agent["Workflow agent<br/>(agents/*.py on agents/runtime.py)"]
+    agent["Workflow agent, in its own container<br/>(agents/*.py on agents/runtime.py)"]
     approver["Human approver<br/>(scripts/approve.ps1)"]
     browser["Analyst / admin in a browser"]
   end
@@ -81,7 +81,9 @@ On top of the credential, every request must carry `x-auto-ontology-user-id`, an
 - header names someone else → `403 identity_mismatch` (audited as an impersonation attempt)
 - the bootstrap admin, or any identity in `AOA_BLOCKED_IDENTITIES` → `403 identity_blocked`
 
-The gateway strips the client's `x-auto-ontology-user-id` and any `x-agent-*` header before forwarding, so nothing a client sends can reach the layer that trusts that header.
+The gateway strips the client's `x-auto-ontology-user-id` and any `x-agent-*` header before forwarding, so nothing a client sends can reach the layer that trusts that header. A request must carry exactly one credential (one `x-api-key` or one `Authorization: Bearer`); upstream receives only that verified credential, never a second token or a session cookie it might prefer.
+
+Agents run in their own container, `aoa-agent`, not in the operator's tools container. It sits on an internal network whose only other members are the gateway and Postgres, so it cannot reach upstream's backend (which trusts the identity header), the model provider or the internet. It gets no `.env`: its only secrets are its own API token, mounted read-only by `scripts/run_agent.ps1` from `var/credentials/`, and the warehouse's read-only password. Its code, contracts and packs are read-only, and it cannot see the decision ledger, the audit log, the agent registry, `policies/` or anyone else's token. So an agent that has been talked into misbehaving still has only one way to act: a proposal the gateway decides.
 
 Why API tokens need a registry: upstream resolves an API token to its owner's full permissions and offers no endpoint that tells a proxy who that owner is. Requiring registration means an agent can only ever act as the low-privilege account that was created for it.
 
@@ -161,7 +163,7 @@ Unpaced, the first ingest after adding a key failed most PII classifications wit
 Registering certified SQL as SQL attributes is necessary but, measured here, not sufficient: the answering model paraphrases rather than copies, and one run dropped `deal_stg_cd = 'CLOSED_WON'`, counting forecast pipeline as revenue. Two layers address that:
 
 - **Prevention.** The bootstrap publishes each pack's `conventions` and `guards` as an upstream custom prompt, which upstream places in the answering agent's system prompt as organization instructions.
-- **Detection.** A pack's `guards` are machine-checkable: SQL that reads a named table must contain named predicates. The policy engine checks every action's evidence SQL against them and escalates on a miss, naming the rule. The check is textual and strict, so an equivalent but differently written filter also escalates.
+- **Detection.** A pack's `guards` are machine-checkable: a query that reads a named table must filter it with named predicates. The policy engine parses every action's evidence SQL and escalates unless it is read-only, reads the tables the action declares (`evidence.reads`), and applies each required predicate as an `AND` condition of the `WHERE` (or the join's `ON`) of every query that reads the guarded table. A filter in a comment, in another case, or weakened by `OR` does not count. The check is strict, so an equivalent but differently written filter also escalates.
 
 ### Semantic packs and drift
 
@@ -178,7 +180,7 @@ The warehouse is generated to make the wrong queries tempting: spend and convers
 - The decision ledger is a file read by one gateway process.
 - Action execution is simulated. Approvals are made from the command line; there is no approval UI.
 - A repeated proposal is recognised per agent identity, by comparing the declared target fields as text.
-- The evidence check is textual and the evidence SQL is supplied by the agent. It catches a dropped certified filter, not a dishonest agent or a reworded time window.
+- The evidence check reads the SQL, not its result, and the evidence SQL is supplied by the agent. It catches a dropped or diluted certified filter and evidence that does not read the decision's tables, not a reworded time window or SQL that was not the source of the numbers.
 
 ## Part 2: Taking the pattern to an enterprise stack
 

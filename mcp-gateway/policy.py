@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
-import re
+import os
 import threading
 import time
 import uuid
@@ -46,7 +46,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+import sqlglot
 import yaml
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 AUTO_EXECUTE = "AUTO_EXECUTE"
 ESCALATE = "ESCALATE"
@@ -57,6 +60,13 @@ EVIDENCE_FIELD = "evidence_sql"
 FIELD_TYPES = ("string", "number", "boolean")
 SHADOW_REASON = "Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy."
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# The SQL dialect evidence is written in (that of the warehouse it was run against).
+SQL_DIALECT = os.environ.get("AOA_SQL_DIALECT", "postgres")
+# Evidence longer than this is not parsed; it goes to a human instead.
+MAX_EVIDENCE_CHARS = 100_000
+# Statements that change something. Evidence is what a number was read with, so none may appear.
+_WRITES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Alter,
+           exp.Command, exp.Into, exp.TruncateTable, exp.Copy, exp.Grant)
 
 
 def stamp(now: float | None = None) -> str:
@@ -108,18 +118,67 @@ def _number(value: Any) -> float | None:
     return number if number == number and abs(number) != float("inf") else None
 
 
-def _squash(sql: str) -> str:
-    """Lower-case and drop all whitespace, so formatting cannot hide a predicate."""
-    return re.sub(r"\s+", "", sql.lower())
+def _split_table(name: str) -> tuple[str, str]:
+    """("schema", "table") from "schema.table" (schema "" when not given), lower-cased."""
+    parts = str(name).strip().lower().split(".")
+    return (parts[-2] if len(parts) > 1 else "", parts[-1])
+
+
+def _conjuncts(node: exp.Expression | None) -> list[exp.Expression]:
+    """The predicates joined by top-level AND. ``a AND (b AND c)`` gives three; ``a OR b`` gives one."""
+    if node is None:
+        return []
+    if isinstance(node, exp.Where):
+        return _conjuncts(node.this)
+    if isinstance(node, exp.Paren):
+        return _conjuncts(node.this)
+    if isinstance(node, exp.And):
+        return _conjuncts(node.left) + _conjuncts(node.right)
+    return [node]
+
+
+def _canonical(predicate: exp.Expression, aliases: set[str] | None) -> str | None:
+    """A predicate as comparable text: column qualifiers removed, identifiers folded as
+    Postgres folds them, literals left exactly as written, comments dropped.
+
+    ``aliases`` are the names the guarded table goes by in this query; a column
+    qualified by anything else belongs to another table, and None is returned.
+    ``aliases=None`` accepts any qualifier (used for the pack's own predicates).
+    """
+    node = predicate.copy()
+    for column in list(node.find_all(exp.Column)):
+        qualifier = column.table.lower()
+        if qualifier and aliases is not None and qualifier not in aliases:
+            return None
+        for part in ("table", "db", "catalog"):
+            column.set(part, None)
+    for ident in node.find_all(exp.Identifier):
+        text = str(ident.this)
+        if not ident.quoted:
+            ident.set("this", text.lower())
+        elif text == text.lower():
+            ident.set("quoted", False)
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node.sql(dialect=SQL_DIALECT, comments=False)
 
 
 class EvidenceGuards:
-    """Certified-rule checks for evidence SQL, loaded from semantic-packs/*.yaml.
+    """Checks on the evidence SQL an agent attaches to a proposal.
 
-    A guard says: SQL that reads <table> must contain each <require> predicate.
-    The check is textual and deliberately strict: an equivalent but differently
-    written filter (an IN list, say) fails it, which escalates to a human rather
-    than letting a possibly wrong number drive an action.
+    Two checks, both on parsed SQL rather than on text:
+
+      reads    every statement is a read-only query, and together they read each
+               table the action declares under ``evidence.reads``
+      guards   the certified filters in semantic-packs/*.yaml (``guards:``): every
+               query that reads a guarded table applies each required predicate as
+               a top-level AND condition of its own WHERE clause (or of the ON
+               clause of the join that brings the table in)
+
+    Strict on purpose. A filter in a comment, a literal in another case, a filter
+    weakened by OR, or an equivalent but differently written filter all fail, and
+    the proposal goes to a human. What this cannot prove is that the query
+    computes the metric: it checks what the SQL reads and filters, not its result.
     """
 
     def __init__(self, packs_dir: str | None) -> None:
@@ -136,23 +195,96 @@ class EvidenceGuards:
         for f in files:
             for g in (yaml.safe_load(f.read_text(encoding="utf-8")) or {}).get("guards") or []:
                 if isinstance(g, dict) and g.get("table") and g.get("require"):
-                    guards.append({**g, "pack": f.name})
+                    required = []
+                    for text in g["require"]:
+                        try:
+                            required.append((str(text), _canonical(sqlglot.parse_one(str(text), read=SQL_DIALECT), None)))
+                        except SqlglotError:
+                            required.append((str(text), None))   # an unreadable rule can never be met
+                    guards.append({**g, "pack": f.name, "required": required, "where": _split_table(g["table"])})
         self._guards, self._stamp = guards, stamp
 
-    def violations(self, sql: str) -> list[str]:
+    def violations(self, sql: str, reads: Iterable[str] = ()) -> list[str]:
+        """The reasons evidence fails, as sentences. Empty when it passes."""
+        return [message for _, message in self.check(sql, reads)]
+
+    def check(self, sql: Any, reads: Iterable[str] = ()) -> list[tuple[str, str]]:
+        """(kind, reason) for each failure; kind is "evidence reads" or "evidence certified"."""
         self._load()
-        squashed = _squash(sql)
-        found = []
-        for g in self._guards:
-            bare = str(g["table"]).split(".")[-1].lower()
-            if not re.search(rf"\b{re.escape(bare)}\b", sql.lower()):
+        unreadable = "evidence reads"
+        if not isinstance(sql, str) or not sql.strip():
+            return [(unreadable, "Evidence SQL must be the text of the queries behind the proposal.")]
+        if len(sql) > MAX_EVIDENCE_CHARS:
+            return [(unreadable, f"Evidence SQL is longer than {MAX_EVIDENCE_CHARS:,} characters and was not checked.")]
+        try:
+            statements = [s for s in sqlglot.parse(sql, read=SQL_DIALECT) if s is not None]
+        except (SqlglotError, RecursionError, ValueError) as exc:
+            first = str(exc).strip().splitlines()[0][:160] if str(exc).strip() else type(exc).__name__
+            return [(unreadable, f"Evidence SQL could not be parsed ({first}), so it cannot be checked "
+                                 "against the certified definitions.")]
+        if not statements:
+            return [(unreadable, "Evidence SQL holds no query.")]
+
+        found: list[tuple[str, str]] = []
+        tables: list[exp.Table] = []
+        for number, statement in enumerate(statements, 1):
+            write = next((n for n in statement.walk() if isinstance(n, _WRITES)), None)
+            if not isinstance(statement, exp.Query) or write is not None:
+                kind = type(write or statement).__name__.upper()
+                found.append((unreadable, f"Evidence SQL must be read-only queries; statement {number} contains {kind}."))
                 continue
-            missing = [r for r in g["require"] if _squash(str(r)) not in squashed]
+            tables += self._real_tables(statement)
+            found += self._guard_failures(statement)
+
+        for wanted in reads:
+            schema, name = _split_table(wanted)
+            if not any(self._is(t, schema, name) for t in tables):
+                found.append((unreadable, f"Evidence SQL does not read {wanted}, which this decision rests on."))
+        return found
+
+    @staticmethod
+    def _is(table: exp.Table, schema: str, name: str) -> bool:
+        return table.name.lower() == name and (not schema or not table.db or table.db.lower() == schema)
+
+    @staticmethod
+    def _real_tables(statement: exp.Expression) -> list[exp.Table]:
+        """Tables the statement reads, leaving out references to its own CTEs."""
+        ctes = {c.alias_or_name.lower() for c in statement.find_all(exp.CTE)}
+        return [t for t in statement.find_all(exp.Table)
+                if t.name and not (not t.db and t.name.lower() in ctes)]
+
+    def _guard_failures(self, statement: exp.Expression) -> list[tuple[str, str]]:
+        found: list[tuple[str, str]] = []
+        real = self._real_tables(statement)
+        for g in self._guards:
+            schema, name = g["where"]
+            guarded = [t for t in real if self._is(t, schema, name)]
+            if not guarded:
+                continue
+            missing: list[str] = []
+            checked: set[int] = set()
+            for select in statement.find_all(exp.Select):
+                where = _conjuncts(select.args.get("where"))
+                sources = []
+                origin = select.args.get("from_") or select.args.get("from")
+                if origin is not None:
+                    sources.append((origin.this, []))
+                for join in select.args.get("joins") or []:
+                    sources.append((join.this, _conjuncts(join.args.get("on"))))
+                for source, on in sources:
+                    if not any(source is t for t in guarded):
+                        continue
+                    checked.add(id(source))
+                    aliases = {source.alias_or_name.lower(), source.name.lower()}
+                    have = {_canonical(p, aliases) for p in where + on} - {None}
+                    missing += [text for text, canon in g["required"] if canon is None or canon not in have]
+            if any(id(t) not in checked for t in guarded):
+                missing += [text for text, _ in g["required"]]
             if missing:
-                found.append(
-                    f"Evidence SQL reads {g['table']} without the certified filter(s) "
-                    f"{', '.join(missing)} ({g.get('rule', g['pack'])})."
-                )
+                unique = list(dict.fromkeys(missing))
+                found.append(("evidence certified",
+                              f"Evidence SQL reads {g['table']} without the certified filter(s) "
+                              f"{', '.join(unique)} ({g.get('rule', g['pack'])})."))
         return found
 
 
@@ -268,6 +400,14 @@ def validate_action(name: str, spec: Any) -> list[str]:
             numeric_field(bound["field"], f"auto_execute[{i}]", required=False)
         if tests[0] != "equals" and _number(bound[tests[0]]) is None:
             out.append(f"{name}: auto_execute[{i}] has a non-numeric '{tests[0]}'.")
+
+    evidence = spec.get("evidence", {})
+    if not isinstance(evidence, dict):
+        out.append(f"{name}: 'evidence' must be a mapping.")
+    elif evidence.get("certified", True):
+        reads = evidence.get("reads")
+        if not isinstance(reads, list) or not reads or not all(isinstance(r, str) and r.strip() for r in reads):
+            out.append(f"{name}: 'evidence.reads' must list the tables (schema.table) the evidence has to read.")
 
     total = spec.get("daily_total")
     if total is not None:
@@ -490,9 +630,9 @@ class PolicyEngine:
                 reasons.append("No evidence SQL was attached, so the diagnosis cannot be audited.")
                 tripped.append("evidence required")
             elif evidence.get("certified", True):
-                broken = self._guards.violations(str(params.get(EVIDENCE_FIELD) or ""))
-                reasons.extend(broken)
-                tripped.extend(["evidence certified"] * bool(broken))
+                for kind, reason in self._guards.check(params.get(EVIDENCE_FIELD), evidence.get("reads") or []):
+                    reasons.append(reason)
+                    tripped.append(kind)
 
             day = time.strftime("%Y-%m-%d", time.gmtime(now))
             used = self._daily.get((identity, action, day), [0.0, 0.0])
@@ -658,6 +798,7 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
         declared += [k for k in ("daily_total", "daily_count", "duplicate") if spec.get(k)]
         evidence = spec.get("evidence") or {}
         declared += ["evidence required"] * bool(evidence.get("required", True))
+        declared += ["evidence reads"] * bool(evidence.get("certified", True))
         for bound in declared:
             if bound not in tripped:
                 results.append({"action": action, "name": f"coverage: {bound}", "ok": False,

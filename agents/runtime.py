@@ -52,6 +52,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GATEWAY = os.environ.get("AOA_GATEWAY_URL", "http://localhost:8080").rstrip("/")
 OUT_DIR = ROOT / "var" / "agent"
 SECRETS_DIR = ROOT / "var" / "secrets"
+# In the aoa-agent container: the one credential file mounted for this agent.
+CREDENTIALS_FILE = os.environ.get("AOA_AGENT_CREDENTIALS", "")
 
 
 @dataclass
@@ -96,7 +98,18 @@ def secrets_file(identity: str) -> Path:
 
 
 def load_credentials(identity: str) -> str:
-    """The API token bootstrap minted for this identity."""
+    """The API token bootstrap minted for this identity.
+
+    An agent reads the single file mounted for it (AOA_AGENT_CREDENTIALS) and
+    nothing else. The operator's tools (approve.py) read var/secrets/.
+    """
+    if CREDENTIALS_FILE:
+        path = Path(CREDENTIALS_FILE)
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if saved.get("email") == identity and saved.get("token"):
+            return str(saved["token"])
+        raise SystemExit(f"The credentials mounted at {path} are not {identity}'s. Run .\\scripts\\bootstrap.ps1, "
+                         "then start the agent with .\\scripts\\run_agent.ps1.")
     for path in (secrets_file(identity), SECRETS_DIR / "agent.json"):
         if path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))

@@ -17,8 +17,10 @@
 #                   and no second request is raised. Proposed again within
 #                   `within_hours` of being carried out or rejected: refused.
 #                   Name ids and codes here, not free text.
-#   evidence        the SQL behind the proposal must be attached, and must apply
-#                   the certified filters in semantic-packs/*.yaml (`guards:`)
+#   evidence        the SQL behind the proposal must be attached, must be
+#                   read-only queries that read every table under `reads`, and
+#                   every query reading a guarded table must apply its certified
+#                   filters (semantic-packs/*.yaml, `guards:`) as AND conditions
 #   mode            enforce, or shadow: decide as usual but send everything to a
 #                   human and record what would have run. Start new actions in
 #                   shadow and move to enforce once the record justifies it
@@ -73,7 +75,10 @@ actions:
     duplicate:                                # the same pair of campaigns, whatever the amount
       same: [source_campaign, target_campaign]
       within_hours: 24
-    evidence: {required: true, certified: true}
+    evidence:                                 # a shift rests on spend and on certified revenue
+      required: true
+      certified: true
+      reads: [mktg_gold.fct_ad_spnd_dly, mktg_gold.fct_crm_conv]
 
     example:
       source_campaign: CMP-1005
@@ -83,8 +88,11 @@ actions:
       confidence_score: 0.98
       rationale: ROAS collapsed while daily spend rose.
       evidence_sql: >-
-        SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
-        WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY cmpgn_id
+        SELECT s.cmpgn_id, SUM(s.spnd_amt_usd) AS spend, MAX(r.rev) AS rev FROM mktg_gold.fct_ad_spnd_dly s
+        LEFT JOIN (SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
+                   WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY cmpgn_id) r
+          ON r.cmpgn_id = s.cmpgn_id
+        GROUP BY s.cmpgn_id
     scenarios:
       - name: a shift above the per-action cap goes to a human
         change: {shift_amount_usd: 29117.01, source_budget_usd: 1000000}
@@ -126,10 +134,26 @@ actions:
       - name: evidence that counts forecast pipeline as revenue goes to a human
         change:
           evidence_sql: >-
-            SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
-            WHERE attr_mdl_cd = 'LAST_TOUCH' GROUP BY cmpgn_id
+            SELECT s.cmpgn_id, SUM(s.spnd_amt_usd) AS spend, MAX(r.rev) AS rev FROM mktg_gold.fct_ad_spnd_dly s
+            LEFT JOIN (SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
+                       WHERE attr_mdl_cd = 'LAST_TOUCH' GROUP BY cmpgn_id) r ON r.cmpgn_id = s.cmpgn_id
+            GROUP BY s.cmpgn_id
         expect: ESCALATE
         reason: CLOSED_WON
+      - name: certified filters that sit only in a comment go to a human
+        change:
+          evidence_sql: >-
+            SELECT s.cmpgn_id, SUM(s.spnd_amt_usd) AS spend, MAX(r.rev) AS rev FROM mktg_gold.fct_ad_spnd_dly s
+            LEFT JOIN (SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
+                       /* WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' */
+                       GROUP BY cmpgn_id) r ON r.cmpgn_id = s.cmpgn_id
+            GROUP BY s.cmpgn_id
+        expect: ESCALATE
+        reason: CLOSED_WON
+      - name: evidence that reads none of the tables the decision rests on goes to a human
+        change: {evidence_sql: SELECT 1}
+        expect: ESCALATE
+        reason: does not read mktg_gold.fct_crm_conv
       - name: moving a campaign's budget to itself is refused
         change: {target_campaign: CMP-1005}
         expect: DENY
@@ -164,7 +188,10 @@ actions:
     duplicate:
       same: [campaign]
       within_hours: 24
-    evidence: {required: true, certified: true}
+    evidence:                                 # a pause rests on spend and on certified revenue (ROAS)
+      required: true
+      certified: true
+      reads: [mktg_gold.fct_ad_spnd_dly, mktg_gold.fct_crm_conv]
 
     example:
       campaign: CMP-1005
@@ -172,7 +199,11 @@ actions:
       confidence_score: 0.98
       rationale: ROAS has been below 0.2 for 14 days.
       evidence_sql: >-
-        SELECT cmpgn_id, SUM(spnd_amt_usd) AS spend FROM mktg_gold.fct_ad_spnd_dly GROUP BY cmpgn_id
+        SELECT s.cmpgn_id, SUM(s.spnd_amt_usd) AS spend, MAX(r.rev) AS rev FROM mktg_gold.fct_ad_spnd_dly s
+        LEFT JOIN (SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
+                   WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY cmpgn_id) r
+          ON r.cmpgn_id = s.cmpgn_id
+        GROUP BY s.cmpgn_id
     scenarios:
       - name: pausing a large campaign goes to a human
         change: {campaign_daily_spend_usd: 9000}
@@ -186,6 +217,11 @@ actions:
         remove: [evidence_sql]
         expect: ESCALATE
         reason: cannot be audited
+      - name: evidence that does not read revenue goes to a human
+        change:
+          evidence_sql: SELECT cmpgn_id, SUM(spnd_amt_usd) AS spend FROM mktg_gold.fct_ad_spnd_dly GROUP BY cmpgn_id
+        expect: ESCALATE
+        reason: does not read mktg_gold.fct_crm_conv
       - name: a confidence that is not a probability is refused
         change: {confidence_score: 1.4}
         expect: DENY

@@ -1,3 +1,5 @@
 httpx>=0.27,<1
 pyyaml>=6,<7
 psycopg[binary]>=3.2,<4
+# The policy engine (mcp-gateway/policy.py) parses evidence SQL; same pin as the gateway.
+sqlglot==30.40.0

@@ -36,6 +36,9 @@ ROOT = Path(__file__).resolve().parents[1]
 API = os.environ.get("AOA_API_URL", "http://auto-ontology-frontend:3000").rstrip("/")
 ORIGIN = os.environ.get("APP_URL", "http://localhost:3000").rstrip("/")
 SECRETS_DIR = ROOT / "var" / "secrets"
+# One file per agent holding only its e-mail and token: the only secret its
+# container is given (scripts/run_agent.ps1). Approvers get none.
+CREDENTIALS_DIR = ROOT / "var" / "credentials"
 REGISTRY = ROOT / "var" / "registry" / "agent-registry.json"
 
 
@@ -76,10 +79,13 @@ def contract_identities() -> list[dict[str, str]]:
     found: dict[str, dict[str, str]] = {}
     for path in sorted((ROOT / "workflows").glob("*.yaml")):
         spec = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        people = [{**spec["agent"], "name": f"{spec['title']} agent"}]
-        people += [{**a, "name": f"{spec['title']} approver"} for a in spec.get("approvers") or []]
+        people = [{**spec["agent"], "name": f"{spec['title']} agent", "kind": "agent"}]
+        people += [{**a, "name": f"{spec['title']} approver", "kind": "approver"} for a in spec.get("approvers") or []]
         for person in people:
-            known = found.setdefault(person["identity"], {"identity": person["identity"], "role": person["role"], "name": person["name"]})
+            known = found.setdefault(person["identity"], {"identity": person["identity"], "role": person["role"],
+                                                          "name": person["name"], "kind": person["kind"]})
+            if known["kind"] != person["kind"]:
+                raise SystemExit(f"bootstrap: {person['identity']} is both an agent and an approver in workflows/")
             if known["role"] != person["role"]:
                 raise SystemExit(f"bootstrap: {person['identity']} is given two roles ({known['role']}, {person['role']}) in workflows/")
     return list(found.values())
@@ -127,9 +133,14 @@ def ensure_identity(admin: httpx.Client, email: str, name: str) -> str:
 def register_with_gateway(admin: httpx.Client) -> None:
     """Provision every identity the contracts name and tell the gateway its role."""
     entries: dict[str, dict[str, str]] = {}
+    CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
     for person in contract_identities():
         token = ensure_identity(admin, person["identity"], person["name"])
         entries[hashlib.sha256(token.encode("utf-8")).hexdigest()] = {"identity": person["identity"], "role": person["role"]}
+        if person["kind"] == "agent":
+            mounted = CREDENTIALS_DIR / (person["identity"].split("@")[0] + ".json")
+            mounted.write_text(json.dumps({"email": person["identity"], "token": token}, indent=2), encoding="utf-8")
+            os.chmod(mounted, 0o600)
     REGISTRY.parent.mkdir(parents=True, exist_ok=True)
     REGISTRY.write_text(json.dumps(entries, indent=2), encoding="utf-8")
     for entry in entries.values():

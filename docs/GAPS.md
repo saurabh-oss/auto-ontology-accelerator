@@ -42,6 +42,9 @@ Upstream facts below were checked against `NVIDIA/auto-ontology` at the commit i
 | Repeats | A repeated proposal was not recognised. Running the marketing agent twice in a day carried out the same $4,357 shift twice, and each run of the onboarding agent added four more requests to the approver's queue. This happened here | Fixed: each action declares what makes two proposals the same (`duplicate:`), and the gateway decides it once, from its ledger. See R9d for what remains |
 | Repository hygiene | No license, no `.gitignore` (so `.env` would have been committed), no tests | Fixed: Apache-2.0, NOTICE, ignore rules, gateway test suite, pack verifier |
 | Naming | Sample data and docs named a real company and used look-alike e-mail domains | Fixed: fictional company, reserved `.example` domains |
+| Agent isolation | Agents ran in the operator's tools container, which held `.env` (the admin and database passwords), every token including the approvers', the repository read-write (registry, policies, ledger) and a route to upstream's backend, which trusts the identity header. A compromised agent could have approved its own escalation | Fixed: agents run in `aoa-agent`, on an internal network that reaches only the gateway and the warehouse, with a read-only filesystem and only their own token. Found in a security review |
+| Evidence check | The check was a text search: `SELECT 1` passed (no guarded table named), and so did certified filters placed in a comment, written in another case, or weakened by `OR` | Fixed: evidence is parsed; it must be read-only queries that read the tables the action declares under `evidence.reads`, and every query that reads a guarded table must apply each required filter as an `AND` condition. Found in a security review |
+| Credentials | With two credential headers, the gateway verified one and could forward another, and a session cookie was forwarded, which upstream prefers to a token | Fixed: more than one credential is refused; only the verified one is forwarded, and cookies are dropped. Found in a security review |
 
 ## 3. Open items
 
@@ -78,7 +81,7 @@ Ordered by how much each one limits what the repository can honestly claim.
 
 **R9a. The scorecard has little history.** Shadow mode, the scorecard and replay work on the ledger, but the ledger here holds a handful of proposals from the sample runs. The claim that a record of rulings is good evidence for widening a limit is a design position; it has not been tested over weeks of real proposals.
 
-**R9b. Evidence is supplied by the agent.** The gateway checks the evidence SQL an agent attaches; it does not obtain that SQL itself. An honest agent sends the SQL its answer came from. Binding a proposal to an answer the gateway itself saw pass through would close this, and is not built.
+**R9b. Evidence is supplied by the agent.** The gateway checks the evidence SQL an agent attaches (parsed: read-only, reads the action's declared tables, applies the certified filters); it does not obtain or run that SQL itself, so it checks what the SQL reads and filters, not the number it produces. An honest agent sends the SQL its answer came from. Binding a proposal to an answer the gateway itself saw pass through would close this, and is not built.
 
 **R9d. Repeats are recognised, within limits.** The same action on the same target is now decided once (see the table above). What that does not cover:
 
