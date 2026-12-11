@@ -116,9 +116,9 @@ Rules the gateway enforces on the ledger:
 - The same action on the same target is decided once. While the first proposal waits for a human, or is approved and not yet carried out, proposing it again returns the first decision and adds nothing to the approver's queue. For a declared number of hours after it was carried out or rejected, proposing it again is refused. A proposal that was denied does not count. One whose execution was reported failed may be proposed again, but the retry goes to a human: only the agent says it failed.
 - A caller sees its own proposals and the ones it may approve. Nothing else.
 
-In this repository the approver is a person at a command line (`scripts\approve.ps1`), and "carry out" writes a line to a file. Both are stand-ins. See [what to replace](#what-to-replace-for-real-use).
+In this repository the approver is a person at a command line (`scripts\approve.ps1`) or on the gateway's approval page (`/approvals`), and "carry out" writes a line to a file. Both are stand-ins. See [what to replace](#what-to-replace-for-real-use).
 
-An approver can also rule while signed in to Auto Ontology, without an API token: the bootstrap lists each contract's approvers by e-mail address in `var/registry/people.json`, and the gateway gives a signed-in person on that list their role, provided the role approves some action and proposes none. Add `token: false` to an approver in the contract and the bootstrap makes them no account or token. There is no approval screen yet; see [PRODUCTION.md](PRODUCTION.md), section 5.
+An approver can also rule while signed in to Auto Ontology, without an API token: the bootstrap lists each contract's approvers by e-mail address in `var/registry/people.json`, and the gateway gives a signed-in person on that list their role, provided the role approves some action and proposes none. Add `token: false` to an approver in the contract and the bootstrap makes them no account or token. Such an approver rules on the gateway's approval page, `/approvals`; see [PRODUCTION.md](PRODUCTION.md), section 5.
 
 ## Declaring an action
 
@@ -279,6 +279,7 @@ Your agent does not have to use this runtime, or Python. The contract with the g
 | `POST /decisions/{id}/outcome` `{status, detail}` | agent | Report `executed` or `failed`, for an action without a connector. |
 | `POST /decisions/{id}/execute` | agent | For an action with a connector (`executed_by: gateway` on the decision): the gateway carries it out once and records the outcome. |
 | `GET /policy` | anyone verified | The actions the caller may propose (their fields) or approve (everything, limits included), and the policy version. Limits are not shown to proposers. |
+| `GET /approvals` | approver, in a browser | The approval page: sign in with Auto Ontology, then rule. Its own routes (`/approvals/api/...`) accept only the page's session cookie ([PRODUCTION.md](PRODUCTION.md), section 5). |
 
 Every call goes through the same identity checks as a question: a verified credential and a matching declared identity.
 
@@ -303,7 +304,7 @@ How to connect the data side to Databricks, Snowflake and other platforms is in 
 | In this repository | Replace with | State |
 | --- | --- | --- |
 | "Carry out" writes a line to `var/agent/executed_actions.jsonl`, or a dry-run webhook (the onboarding ticket) | An `execute:` connector pointed at your system of record, or a receiver in front of it that honours the idempotency key | The webhook connector is built and was run against a test receiver; no real system connected |
-| Approvers use `scripts\approve.ps1` | Your approval tool (chat, ticketing, a small web page) calling `/decisions/{id}/resolve` as the signed-in approver | The gateway accepts signed-in approvers (tested); the tool is to build |
+| Approvers use `scripts\approve.ps1` or the gateway's approval page | Your approval tool (chat, ticketing) calling `/decisions/{id}/resolve` as the signed-in approver, or the page itself | The page is built and was run live on a temporary gateway; a chat or ticketing tool is to build |
 | Approver roles come from the contracts, by e-mail address | Groups from your identity provider mapped to approver roles | Needs upstream to report groups; it does not |
 | The ledger is a JSON-lines file read by one gateway process | `AOA_LEDGER_STORE=postgres`: a database several gateways share and can only append to; daily caps are computed from it | Built and run with two gateways; not the default here |
 

@@ -11,7 +11,7 @@ flowchart TB
   subgraph clients["Callers"]
     human["Person in an MCP client<br/>(Claude Code, Cursor, Claude Desktop)"]
     agent["Workflow agent, in its own container<br/>(agents/*.py on agents/runtime.py)"]
-    approver["Human approver<br/>(scripts/approve.ps1)"]
+    approver["Human approver<br/>(scripts/approve.ps1, or the /approvals page)"]
     browser["Analyst / admin in a browser"]
   end
 
@@ -74,7 +74,7 @@ The identity that matters is the one upstream Auto Ontology has verified, never 
 | Caller | Credential | How the gateway establishes identity |
 | --- | --- | --- |
 | Person in an MCP client | OAuth token from signing in to Auto Ontology | Asks Auto Ontology's UserInfo endpoint on each new token (cached 60 s); the sign-in must grant the `email` scope |
-| Approver who signs in | The same OAuth token | As above; the role comes from `var/registry/people.json`, which the bootstrap writes from the contracts' `approvers:` by e-mail address, and only if that role approves some action and proposes none. Anyone else signed in has the role `interactive` |
+| Approver who signs in, on the approval page or another client | The same OAuth token (on the page, kept by the gateway in an HttpOnly cookie that only the page's routes accept) | As above; the role comes from `var/registry/people.json`, which the bootstrap writes from the contracts' `approvers:` by e-mail address, and only if that role approves some action and proposes none. Anyone else signed in has the role `interactive` |
 | Headless agent, or an approver using the command-line tool | Auto Ontology API token | Token fingerprint must be in the gateway's agent registry, which binds it to a named identity and policy role; token liveness is checked upstream |
 
 For both, the gateway then asks upstream whether the credential belongs to an administrator: it reads `GET /api/configurations/pii-detection`, which upstream allows administrators only, with the caller's own credential. `200` means an administrator, `403` any other account, `401` a credential that is not valid; anything else is refused, because the role could not be confirmed.
@@ -197,7 +197,7 @@ The warehouse is generated to make the wrong queries tempting: spend and convers
 - Redaction covers e-mail addresses only, by pattern. Names and other identifiers pass through.
 - The registry's role vocabulary (`marketing_agent`, `people_ops_approver`, `interactive` and so on) is the gateway's own; upstream has only `admin` and `viewer`. Approvers named in a contract may rule with an API token or by signing in; the mapping is by e-mail address, not by identity-provider group.
 - The decision ledger is a file read by one gateway process, or, with `AOA_LEDGER_STORE=postgres`, a database that several gateways share and can only append to. Every decision takes one global lock in that database.
-- One kind of connector exists, a signed webhook, and the worked example's actions are dry runs; no real system of record has been connected. Approvals are made from the command line, or by a client holding a signed-in approver's session; there is no approval UI.
+- One kind of connector exists, a signed webhook, and the worked example's actions are dry runs; no real system of record has been connected. Approvals are made from the command line, on the gateway's approval page (`/approvals`, for approvers who sign in), or by another client holding a signed-in approver's session; none from a chat or ticketing tool.
 - A repeated proposal is recognised per agent identity, by comparing the declared target fields after normalisation. Two different spellings of one thing that normalisation does not join (`CMP-1005` and `CMP1005`) are still two targets.
 - For an action that declares `evidence.answers`, the figures are compared with the certified result, from answers the gateway kept. Only the columns the metric returns are compared: a proposal field that no answer column backs (an amount the agent computed from the answer, for example) is still the agent's. For an action without `evidence.answers`, the evidence check reads the SQL, not its result, and the SQL is supplied by the agent.
 
@@ -225,7 +225,7 @@ The risk to design against is two semantic layers that each define "ROAS". The r
 | One `aoa_reader` role for every query | Per-user execution against the source so row and column rules apply to the asking user. Upstream has SSO federation hooks per connection; this needs validating per engine |
 | API-token registry file | Workload identities issued by the organization's identity provider |
 | In-memory call budgets | Shared store; ideally real cost signals from the model gateway and the warehouse |
-| Approvals from the command line | The organization's approval tool, calling the gateway's `/decisions` routes as the signed-in approver |
+| Approvals from the command line or the gateway's approval page | The organization's approval tool, calling the gateway's `/decisions` routes as the signed-in approver (the page is one such client) |
 | Decision ledger in a file | The Postgres ledger (built: `AOA_LEDGER_STORE=postgres`), on a managed database with backups |
 | Docker Compose on one machine, plain HTTP | Kubernetes, with TLS and NetworkPolicies in place of Compose's networks (built and run on a test cluster: [KUBERNETES.md](KUBERNETES.md)) |
 | Simulated action | Action tools wrapping the system of record's own API |

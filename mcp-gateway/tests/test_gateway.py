@@ -7,9 +7,12 @@ fake, so these run with no network and no NVIDIA key:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -44,6 +47,14 @@ OAUTH_USERS = {
     "oauth-rogue": {"sub": "user-rogue", "email": "rogue@example.com"},
 }
 ADMIN_SESSIONS = {"oauth-admin", "oauth-second-admin"}
+
+# Upstream describes its authorization server by the addresses browsers use.
+ISSUER = "http://localhost:3000/api/auth"
+AUTH_SERVER = {
+    "issuer": ISSUER, "authorization_endpoint": ISSUER + "/oauth2/authorize", "token_endpoint": ISSUER + "/oauth2/token",
+    "registration_endpoint": ISSUER + "/oauth2/register", "code_challenge_methods_supported": ["S256"],
+    "authorization_response_iss_parameter_supported": True,
+}
 
 POLICY = """
 version: 2
@@ -156,6 +167,29 @@ class FakeUpstream:
         # The answer a question gets (None: an answer with no SQL), and what a webhook receiver says.
         self.answer: dict | None = None
         self.hook_status = 200
+        # The approval page's sign-in: clients registered, codes upstream would issue, hosts reached.
+        self.registered: list[dict] = []
+        self.codes: dict[str, dict] = {}
+        self.oauth_hosts: set[str] = set()
+
+    def oauth(self, request: httpx.Request) -> httpx.Response:
+        """Auto Ontology's authorization server, as the approval page's sign-in meets it."""
+        self.oauth_hosts.add(request.url.host)
+        path = request.url.path
+        if path == "/.well-known/oauth-authorization-server":
+            return httpx.Response(200, json=AUTH_SERVER)
+        if path == "/api/auth/oauth2/register":
+            self.registered.append(json.loads(request.content))
+            return httpx.Response(201, json={"client_id": f"client-{len(self.registered)}"})
+        if path == "/api/auth/oauth2/token":
+            form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            grant = self.codes.pop(form.get("code", ""), None)
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(form.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
+            if (not grant or form.get("grant_type") != "authorization_code" or challenge != grant["challenge"]
+                    or form.get("client_id") != grant["client_id"] or form.get("redirect_uri") != grant["redirect_uri"]):
+                return httpx.Response(400, json={"error": "invalid_grant"})
+            return httpx.Response(200, json={"access_token": grant["token"], "expires_in": 3600, "token_type": "Bearer"})
+        return httpx.Response(404, json={"error": "not_found"})
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -176,6 +210,8 @@ class FakeUpstream:
             return httpx.Response(status, json={"enabled": True} if status == 200 else {"error": "Forbidden"})
         if path.startswith("/.well-known/oauth-protected-resource"):
             return httpx.Response(200, json={"resource": "http://localhost:8080/mcp", "authorization_servers": [API + "/"]})
+        if path == "/.well-known/oauth-authorization-server" or path.startswith("/api/auth/oauth2/"):
+            return self.oauth(request)
 
         self.forwarded.append(request)
         if request.url.host == "hooks.example":
@@ -1635,3 +1671,167 @@ def test_replay_keeps_what_the_answers_check_found(gateway, tmp_path):
     records = list(load(tmp_path / "decisions.jsonl").values())
     replayed = replay(records, str(write_policy(tmp_path, POLICY_ANSWERS, "candidate")))
     assert replayed["campaign_budget_shift"]["unchanged"] == 1
+
+
+# -- the approval page -------------------------------------------------------------
+OLGA_PAGE = {"x-auto-ontology-user-id": "Olga.Ops@example.com"}
+
+
+def sign_in(client, upstream, token: str = "oauth-olga", **callback):
+    """Go through the page's sign-in as a browser does; upstream issues ``token`` for the code."""
+    login = client.get("/approvals/login", follow_redirects=False)
+    assert login.status_code == 303, login.text
+    query = {k: v[0] for k, v in parse_qs(urlsplit(login.headers["location"]).query).items()}
+    upstream.codes["code-1"] = {"token": token, "challenge": query["code_challenge"], "client_id": query["client_id"],
+                                "redirect_uri": query["redirect_uri"]}
+    params = {"code": "code-1", "state": query["state"], "iss": ISSUER, **callback}
+    done = client.get("/approvals/callback", params={k: v for k, v in params.items() if v is not None}, follow_redirects=False)
+    return done, query, login
+
+
+def test_an_approver_signs_in_on_the_approval_page_and_rules(gateway):
+    client, upstream, audit = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    done, query, login = sign_in(client, upstream)
+
+    # To upstream's authorization endpoint as browsers know it, with PKCE and no MCP resource.
+    assert login.headers["location"].startswith(ISSUER + "/oauth2/authorize?")
+    assert query["code_challenge_method"] == "S256" and "resource" not in query
+    # Consent every time: it is what brings the browser back (see approvals.SignIn.start).
+    assert query["prompt"] == "consent"
+    assert query["redirect_uri"] == "http://localhost:8080/approvals/callback" and query["scope"] == "openid profile email"
+    # Registered once, as a public client; registration and the code exchange go in-network.
+    assert upstream.registered[0]["token_endpoint_auth_method"] == "none"
+    assert upstream.oauth_hosts == {"ao-frontend"}
+    assert done.status_code == 303 and done.headers["location"] == "/approvals"
+    session = next(c for c in done.headers.get_list("set-cookie") if c.startswith("aoa_approvals_session="))
+    assert "HttpOnly" in session and "Path=/approvals" in session and "SameSite=strict" in session.replace("Strict", "strict")
+
+    me = client.get("/approvals/api/me", headers=OLGA_PAGE).json()
+    assert me == {"identity": "Olga.Ops@example.com", "role": "marketing_ops_approver", "approves": ["campaign_budget_shift"]}
+    waiting = client.get("/approvals/api/decisions?view=waiting", headers=OLGA_PAGE).json()["decisions"]
+    assert [d["decision_id"] for d in waiting] == [did]
+    ruled = client.post(f"/approvals/api/decisions/{did}/resolve", json={"verdict": "approve", "note": "fine"}, headers=OLGA_PAGE)
+    assert ruled.status_code == 200 and ruled.json()["resolution"]["by"] == "Olga.Ops@example.com"
+    assert client.get("/approvals/api/decisions?view=waiting", headers=OLGA_PAGE).json()["decisions"] == []
+    assert [d["status"] for d in client.get("/approvals/api/decisions?view=ruled", headers=OLGA_PAGE).json()["decisions"]] == ["approved"]
+    lines = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert any(e["route"] == "/approvals/callback" and e["decision"] == "signed_in" and e["identity"] == "Olga.Ops@example.com" for e in lines)
+    assert any(e["route"] == "/approvals/api/decisions/{id}/resolve" and e["decision"] == "approved" for e in lines)
+    assert "oauth-olga" not in audit.read_text()
+    # The agent may now carry it out, as after any ruling.
+    assert client.post(f"/decisions/{did}/outcome", json={"status": "executed"}, headers=AGENT).status_code == 200
+
+
+def test_the_page_session_is_accepted_by_the_page_alone_and_only_as_declared(gateway):
+    client, upstream, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    sign_in(client, upstream)
+    # The cookie is no credential anywhere else.
+    cookie = {"cookie": "aoa_approvals_session=oauth-olga"}
+    assert client.get("/decisions", headers={**cookie, **OLGA_PAGE}).json()["error"] == "anonymous"
+    assert client.post(f"/decisions/{did}/resolve", json={"verdict": "approve"}, headers={**cookie, **OLGA_PAGE}).status_code == 401
+    # The page must still declare who it acts as, truthfully, and with no second credential.
+    assert client.get("/approvals/api/me").json()["error"] == "identity_header_missing"
+    assert client.get("/approvals/api/me", headers={"x-auto-ontology-user-id": "ops.approver@example.com"}).status_code == 403
+    assert client.get("/approvals/api/me", headers={**OLGA_PAGE, **APPROVER}).json()["error"] == "ambiguous_credential"
+    # A ruling must come from the page itself, as JSON.
+    elsewhere = client.post(f"/approvals/api/decisions/{did}/resolve", json={"verdict": "approve"},
+                            headers={**OLGA_PAGE, "origin": "https://attacker.example"})
+    assert elsewhere.status_code == 403 and elsewhere.json()["error"] == "cross_origin"
+    form = client.post(f"/approvals/api/decisions/{did}/resolve", content=b"verdict=approve",
+                       headers={**OLGA_PAGE, "content-type": "application/x-www-form-urlencoded"})
+    assert form.status_code == 415
+    same = client.post(f"/approvals/api/decisions/{did}/resolve", json={"verdict": "reject"},
+                       headers={**OLGA_PAGE, "origin": "http://localhost:8080"})
+    assert same.status_code == 200 and same.json()["status"] == "rejected"
+
+
+@pytest.mark.parametrize("callback, error", [
+    ({"state": "not-this-browsers"}, "state_mismatch"),
+    ({"error": "access_denied", "code": None}, "refused"),
+    ({"iss": "http://elsewhere.example/api/auth"}, "refused"),
+    ({"iss": None}, "refused"),
+    ({"code": "never-issued"}, "refused"),
+])
+def test_a_sign_in_response_that_is_not_this_browsers_is_refused(gateway, callback, error):
+    client, upstream, audit = gateway()
+    done, _, _ = sign_in(client, upstream, **callback)
+    assert done.status_code == 303 and done.headers["location"] == f"/approvals?error={error}"
+    assert not any(c.startswith("aoa_approvals_session=") for c in done.headers.get_list("set-cookie"))
+    assert client.get("/approvals/api/me", headers=OLGA_PAGE).json()["error"] == "signed_out"
+    assert '"decision":"deny"' in audit.read_text()
+
+
+def test_a_sign_in_this_browser_did_not_start_is_refused(gateway):
+    client, _, _ = gateway()
+    done = client.get("/approvals/callback?code=x&state=y", follow_redirects=False)
+    assert done.headers["location"] == "/approvals?error=flow_expired"
+
+
+@pytest.mark.parametrize("token, error", [("oauth-admin", "identity_blocked"), ("oauth-second-admin", "identity_blocked"),
+                                          ("oauth-no-email", "email_required")])
+def test_administrators_and_anonymous_sessions_cannot_sign_in_to_the_page(gateway, token, error):
+    client, upstream, _ = gateway()
+    done, _, _ = sign_in(client, upstream, token=token)
+    assert done.headers["location"] == f"/approvals?error={error}"
+    assert not any(c.startswith("aoa_approvals_session=") for c in done.headers.get_list("set-cookie"))
+
+
+@pytest.mark.parametrize("token, identity", [("oauth-ana", "ana@example.com"), ("oauth-rogue", "rogue@example.com")])
+def test_a_person_who_approves_nothing_sees_nothing_and_cannot_rule(gateway, token, identity):
+    client, upstream, _ = gateway()
+    did = propose(client, shift_amount_usd=9000.0)["decision_id"]
+    sign_in(client, upstream, token=token)
+    page = {"x-auto-ontology-user-id": identity}
+    assert client.get("/approvals/api/me", headers=page).json() == {"identity": identity, "role": "interactive", "approves": []}
+    assert client.get("/approvals/api/decisions", headers=page).json()["decisions"] == []
+    refused = client.post(f"/approvals/api/decisions/{did}/resolve", json={"verdict": "approve"}, headers=page)
+    assert refused.status_code == 403 and refused.json()["error"] == "not_an_approver"
+
+
+def test_signing_out_forgets_the_session_and_a_lapsed_one_asks_to_sign_in_again(gateway):
+    client, upstream, _ = gateway()
+    sign_in(client, upstream)
+    assert client.get("/approvals/api/me", headers=OLGA_PAGE).status_code == 200
+    out = client.post("/approvals/logout", json={}, headers=OLGA_PAGE)
+    assert out.status_code == 200 and all("Max-Age=0" in c or "expires=" in c.lower() for c in out.headers.get_list("set-cookie"))
+    assert client.get("/approvals/api/me", headers=OLGA_PAGE).json()["error"] == "signed_out"
+    # A session upstream no longer accepts.
+    lapsed = {**OLGA_PAGE, "cookie": "aoa_approvals_session=oauth-lapsed"}
+    assert client.get("/approvals/api/me", headers=lapsed).json()["error"] == "session_rejected"
+
+
+def test_the_page_runs_only_its_own_script(gateway):
+    client, _, _ = gateway()
+    page = client.get("/approvals")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    policy = page.headers["content-security-policy"]
+    assert "script-src 'self'" in policy and "frame-ancestors 'none'" in policy and "'unsafe-inline'" not in policy
+    assert page.headers["x-content-type-options"] == "nosniff"
+    # No inline script or style: every <script> names its source.
+    html = page.text
+    assert html.count("<script") == html.count('<script src="/approvals/assets/') == 1 and "<style" not in html
+    assert " on" + "click=" not in html
+    assert client.get("/approvals/assets/approvals.js").headers["content-type"].startswith("text/javascript")
+    assert client.get("/approvals/assets/approvals.css").headers["content-type"].startswith("text/css")
+    assert client.get("/approvals/assets/..%2Fapprovals.py").status_code == 404
+    assert client.get("/approvals/assets/approvals.html").status_code == 404
+    # The script builds the page from text, never from markup.
+    script = client.get("/approvals/assets/approvals.js").text
+    assert "innerHTML" not in script and "insertAdjacentHTML" not in script and "document.write" not in script
+
+
+def test_only_the_browsers_own_navigation_completes_a_sign_in(gateway):
+    client, upstream, audit = gateway()
+    login = client.get("/approvals/login", follow_redirects=False)
+    query = {k: v[0] for k, v in parse_qs(urlsplit(login.headers["location"]).query).items()}
+    upstream.codes["code-1"] = {"token": "oauth-olga", "challenge": query["code_challenge"], "client_id": query["client_id"],
+                                "redirect_uri": query["redirect_uri"]}
+    params = {"code": "code-1", "state": query["state"], "iss": ISSUER}
+    # Upstream's sign-in page fetching the callback in the background: ignored, the code left unspent.
+    background = client.get("/approvals/callback", params=params, headers={"sec-fetch-mode": "cors"}, follow_redirects=False)
+    assert background.status_code == 204 and not background.headers.get_list("set-cookie")
+    assert "code-1" in upstream.codes and (not audit.exists() or "/approvals/callback" not in audit.read_text())
+    done = client.get("/approvals/callback", params=params, headers={"sec-fetch-mode": "navigate"}, follow_redirects=False)
+    assert done.headers["location"] == "/approvals" and client.get("/approvals/api/me", headers=OLGA_PAGE).status_code == 200

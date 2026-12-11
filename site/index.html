@@ -329,7 +329,7 @@
           <h4>Agents with names and budgets</h4>
           <p class="road-without"><b>On your own</b> A backend that trusts a header saying who the caller is, and two roles: admin and viewer.</p>
           <p class="road-with"><b>Here</b> A gateway that verifies who is calling, never lets an admin account carry agent traffic, and counts each identity's calls.</p>
-          <p class="road-proof">165 gateway tests · anonymous, spoofed and admin callers refused in live probes</p>
+          <p class="road-proof">193 gateway tests · anonymous, spoofed and admin callers refused in live probes</p>
         </div>
       </li>
       <li class="road-stop">
@@ -464,7 +464,7 @@
       <ul class="truth reveal" aria-label="What is real and what is simulated in this use case">
         <li class="real"><b>Real</b>Identity checks, policy decisions, approvals, repeats, the ledger, the tested definitions</li>
         <li class="sim"><b>Simulated</b>The four systems (synthetic data) and the ticket itself (a line in a file when captured; now a dry run through the gateway's webhook connector)</li>
-        <li class="sim"><b>Stand-in</b>The approver's tool is a command line</li>
+        <li class="sim"><b>Stand-in</b>The approver's tool: a command line when captured; the gateway now also serves an approval page</li>
         <li class="open"><b>Not built</b>Connections to Workday or ServiceNow, and actions about a named employee</li>
       </ul>
     </article>
@@ -842,6 +842,7 @@ notepad .env
           <li>Tokens counted per model from a real key: 63 model calls, every reply reporting its usage</li>
           <li>An action rests on a number the gateway checked: the answer it cites is compared with the certified result, and the 10 December drift (2.26 against 4.05) goes to a human in its scenario</li>
           <li>The gateway carries out an action through a signed webhook, once: delivered live to a test receiver, recorded as failed when the receiver was down</li>
+          <li>An approver signed in through Auto Ontology and ruled on the gateway's approval page in a real browser, on a temporary gateway; an administrator was refused</li>
         </ul>
       </div>
       <div class="status-col reveal">
@@ -853,7 +854,7 @@ notepad .env
           <li>Budgets count calls: tokens are counted per model, not per caller</li>
           <li>Redaction covers e-mail patterns only</li>
           <li>Desktop MCP clients not yet tried against the gateway</li>
-          <li>No real system of record is connected: actions reach a file, a dry run or a test receiver. Approvers use a command line; there is no approval screen, and no reminder before an escalation expires</li>
+          <li>No real system of record is connected: actions reach a file, a dry run or a test receiver. Approvers use a command line or the gateway's approval page, not yet a chat or ticketing tool, and nothing reminds them before an escalation expires</li>
           <li>A repeat is recognised per agent, by comparing ids as text</li>
           <li>The autonomy record holds a handful of sample proposals, not weeks of real ones</li>
           <li>Kubernetes run on one single-node test cluster without a real model key; the bash scripts not yet run on a Mac</li>
@@ -867,7 +868,7 @@ notepad .env
         <li class="done"><em>Done</em><b>2 · Shared and moving state</b><span>The decision ledger in Postgres for several gateways; approvers who sign in; definitions checked on data that moves</span></li>
         <li class="done"><em>Done</em><b>3 · Run it elsewhere</b><span>A Helm chart beside NVIDIA's, with TLS and network policies; the commands in bash for Linux and macOS</span></li>
         <li class="done"><em>Done</em><b>4 · See it run</b><span>One trace per agent run, token counts per model, and an end-to-end test on Kubernetes in CI</span></li>
-        <li class="done"><em>Done</em><b>5 · Trust the number, close the loop</b><span>Answers compared with the certified result before acting; escalations that expire; a second approver for large actions; a signed webhook the gateway calls once; budgets shared by every gateway</span></li>
+        <li class="done"><em>Done</em><b>5 · Trust the number, close the loop</b><span>Answers compared with the certified result before acting; escalations that expire; a second approver for large actions; a signed webhook the gateway calls once; budgets shared by every gateway; since, an approval page at the gateway</span></li>
         <li class="next"><em>Proposed</em><b>6 · Reach</b><span>The verifier on Databricks and Snowflake; packs to and from Apache Ossie; per-person data access; desktop MCP clients</span></li>
       </ol>
       <p class="muted">Phase 6 is a proposal: nothing in it is built. What phase 5 left open, and the detail behind each phase, is in the <a href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/GAPS.md#5-roadmap">gap analysis</a>.</p>

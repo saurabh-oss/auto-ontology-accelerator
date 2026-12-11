@@ -148,7 +148,7 @@ The bootstrap needs upstream's administrator password, which it reads from upstr
 
 There are two places to terminate TLS, and they can be combined.
 
-**At the ingress.** Set `ingress.enabled`, a class, two hosts and a TLS Secret for each. The chart refuses an ingress without TLS. The web UI and the gateway get one host each: people sign in at the first, and MCP clients and agents outside the cluster connect to the second. Set `publicUrls` and upstream's `appUrl` and `mcpPublicUrl` to the same `https://` addresses: sign-in checks the first, and OAuth tokens for MCP are bound to the second.
+**At the ingress.** Set `ingress.enabled`, a class, two hosts and a TLS Secret for each. The chart refuses an ingress without TLS. The web UI and the gateway get one host each: people sign in at the first, and MCP clients and agents outside the cluster connect to the second. Set `publicUrls` and upstream's `appUrl` and `mcpPublicUrl` to the same `https://` addresses: sign-in checks the first, and OAuth tokens for MCP are bound to the second. The gateway's approval page is at `https://<gateway host>/approvals`, and its sign-in returns to `publicUrls.gateway`, so that must be the address approvers use ([PRODUCTION.md](PRODUCTION.md), section 5; not yet run on Kubernetes).
 
 **In the gateway pod.** Set `gateway.tls.secretName` to a `kubernetes.io/tls` Secret that also has a `ca.crt` (cert-manager writes one). The gateway then serves only HTTPS, its probes use HTTPS, and the agents and the operator's Jobs connect with `https://` and trust that `ca.crt`. Use it when traffic must stay encrypted inside the cluster.
 

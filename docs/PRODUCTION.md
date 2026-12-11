@@ -147,9 +147,60 @@ Without `token: false` the bootstrap also creates the account and token that `ap
 
 The file can only give a signed-in person a role that approves some action and proposes none, so a person signing in can never act as an agent. A role that proposes is ignored with a warning, and an unreadable file gives nobody a role. `verify_workflows.ps1` fails a contract whose approver role also proposes.
 
-A signed-in approver rules through the gateway's REST routes with their session token (`Authorization: Bearer`): `GET /decisions?status=pending`, `GET /policy`, `POST /decisions/<id>/resolve`. **There is no approval screen yet**, and `approve.ps1` still signs in with an API token, so today a person who signs in needs a client that holds their session token. Groups from your identity provider cannot be mapped to roles: upstream's sign-in does not report groups, its group list is readable only by administrators, and the gateway holds no administrator credential.
+Groups from your identity provider cannot be mapped to roles: upstream's sign-in does not report groups, its group list is readable only by administrators, and the gateway holds no administrator credential.
 
-**Verified here:** in the test suite: a signed-in approver listed in the file sees the queue, reads the limits and rules, and is recorded by address and role; a listed address with an agent's role and an unlisted address are both refused as approvers, and so is everyone when the file is unreadable. The bootstrap wrote `people.json` with both contracts' approvers. A live ruling from a signed-in session has not been made.
+### The approval page
+
+The gateway serves a page at `/approvals` on its public address (here `http://localhost:8082/approvals`; on Kubernetes `https://<gateway host>/approvals`). An approver opens it and signs in with Auto Ontology. The gateway sends the browser to upstream's sign-in and consent pages, as an MCP client would, and exchanges the code upstream sends back (authorization code with PKCE). The gateway registers itself as an OAuth client of upstream on its first sign-in, and needs no setting.
+
+The page lists what waits for the person's role, oldest first. For each escalation it shows:
+
+- the agent's reason, and why the policy sent it to a person;
+- the figures, the evidence SQL and any cited answers;
+- when it expires, and how many approvals it still needs.
+
+The person approves or rejects it, with an optional note. The ruling goes through the same checks as `POST /decisions/<id>/resolve` and is recorded under their address and role. A second tab shows what has been ruled on or has expired.
+
+![The approval page: an escalated budget shift with the reasons, the figures and Approve / Reject](images/approvals-queue.png)
+
+What the page holds and accepts:
+
+- **Where the session lives.** The session token stays in an `HttpOnly`, `SameSite=Strict` cookie scoped to `/approvals`, which the page's script cannot read. Only the page's own routes accept it: no other route of the gateway treats a cookie as a credential.
+- **Checks on every request.** Every request still declares the person's address in `x-auto-ontology-user-id` and is verified like any other caller:
+  - an administrator is refused at sign-in;
+  - the role comes from `people.json`, as above;
+  - a ruling must come from the page itself, as same-origin JSON.
+- **What the page runs.** The page runs only its own script, under a strict content security policy, and puts every value on the page as text.
+- **Consent at every sign-in.** Each sign-in shows upstream's consent screen. It reads "Authorize MCP access" and names the gateway by its client id; that wording is upstream's. The gateway asks for consent every time because that screen is what brings the browser back. When consent was given before, upstream hands the code over in the background, as it does for a desktop client, and leaves the browser on its "you can close this page" screen. The gateway ignores such background requests; only the browser's own return completes a sign-in.
+- **How long a session lasts.** As long as upstream's access token, an hour by default. Signing out forgets the session in that browser. The gateway cannot revoke the token upstream, which allows revocation to confidential clients only.
+- **Use the public address.** Open the page at `PUBLIC_GATEWAY_URL` (`publicUrls.gateway` on Kubernetes), because the sign-in returns there. Over HTTPS the cookies are marked `Secure`.
+
+**To try it on the demo stack:** the bootstrap made the contract approvers' accounts with passwords nobody knows, because they rule with tokens. Name your own non-admin account instead:
+
+1. Add it under `approvers:` in a contract, with the approver role and `token: false`.
+2. If the address has no account in Auto Ontology, have the admin create one.
+3. Run the bootstrap again.
+4. Sign in on the page.
+
+**Verified here:**
+
+- *The REST routes, in the test suite.* A signed-in approver listed in the file sees the queue, reads the limits and rules, and is recorded by address and role. A listed address with an agent's role and an unlisted address are both refused as approvers, and so is everyone when the file is unreadable. The bootstrap wrote `people.json` with both contracts' approvers.
+- *The page, live on 11 December 2026.* This ran on a temporary gateway with its own ledger, beside the Compose stack, with a non-admin account listed as an approver. A headless Chromium did the following:
+  1. It signed in through upstream's own login and consent pages.
+  2. It approved one of the marketing agent's escalations with a note, and the agent then read it as approved, with the note.
+  3. It gave the first of two approvals to a shift above $50,000, which stayed waiting.
+  4. It signed out and in again, and came back to the page.
+
+  The audit log held exactly the sign-ins, the two rulings and the sign-out. Upstream's administrator signing in was refused, and no session was kept.
+- *The page, in the test suite.* These are refused:
+  - the page's session on every other route;
+  - a request without the declared identity, or with a second credential;
+  - a ruling from another origin, or sent as a form;
+  - a sign-in response with the wrong state or issuer, or carrying a code upstream never issued;
+  - sign-ins by administrators and by sessions without an e-mail.
+
+  Background fetches of the return address are ignored, and the code is left unspent.
+- *Not run:* the page on Kubernetes, and a ruling from it on this machine's live queue.
 
 ## 6. Send traces and metrics to your observability stack
 
@@ -213,7 +264,7 @@ Set the addresses in `.env` (on Kubernetes: `gateway.actions.env`, and `gateway.
 | --- | --- | --- |
 | Pack verifier and `verify` lookups for Databricks, Snowflake, BigQuery and others | **To build:** PostgreSQL only | [GAPS](GAPS.md) R13 |
 | Drift checks for goldens on data that changes daily | **Built:** a fixture copy for goldens, `-Live` for the live warehouse, `verify_ontology.ps1` for Auto Ontology (section 2). PostgreSQL only | R13 |
-| Approvers who sign in | **Built at the gateway**, by e-mail from the contracts (section 5). No approval screen; groups cannot be mapped to roles; no live ruling made from a session yet | R9 |
+| Approvers who sign in | **Built at the gateway**, by e-mail from the contracts, with an approval page at `/approvals` (section 5). Run live on a temporary gateway, not on Kubernetes; groups cannot be mapped to roles | R9 |
 | Ledger and daily totals shared by more than one gateway | **Built:** `AOA_LEDGER_STORE=postgres` (section 4). Not yet the default here | R6 |
 | Call budgets shared by more than one gateway | **Built** with the Postgres store (section 4); covered by tests, not run live. The identity cache is still per gateway | R6 |
 | Per-person data access | **In upstream** for Databricks only; not run through the gateway | R2 |

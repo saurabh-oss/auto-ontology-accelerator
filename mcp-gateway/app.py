@@ -15,6 +15,7 @@ upstream leaves to the deployer:
              an answer the gateway saw, compared with the certified metric
   ledger     every proposal, the human ruling on each escalation and what the
              agent then did, so autonomy can be widened on evidence
+  approvals  a page at /approvals where approvers who sign in rule on escalations
   connectors an action a policy gives a connector is carried out by the
              gateway, once, and escalations can be announced to people
   audit      one JSON line per decision
@@ -35,12 +36,13 @@ from typing import Any, AsyncIterator
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from opentelemetry.trace import SpanKind
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from guardrails import (
+    CREDENTIAL_HEADERS,
     IDENTITY_HEADER,
     AgentRegistry,
     AuditLog,
@@ -53,6 +55,7 @@ from guardrails import (
     SignInRoles,
     redact,
 )
+import approvals
 import connectors
 from ledger import DecisionLedger, LedgerError
 from ledger_store import SharedBudgets, open_store
@@ -197,6 +200,8 @@ def create_app(
         # Proposals are metered apart from tool calls: each one is written to the ledger.
         app.state.proposals = BudgetLedger(cfg.budget_window_s, cfg.max_proposals, cfg.max_proposals, shared, "proposals")
         app.state.audit = AuditLog(cfg.audit_log)
+        # The approval page signs people in to upstream as an OAuth client of its own.
+        app.state.sign_in = approvals.SignIn(client, cfg.upstream_api_url, cfg.public_app_url, cfg.public_gateway_url)
         # A ledger that cannot be opened stops the gateway: deciding without a record is not an option.
         app.state.ledger = DecisionLedger(cfg.decision_ledger, open_store(cfg.ledger_store, cfg.decision_ledger))
         logger.info(
@@ -695,10 +700,15 @@ def create_app(
     @app.post("/decisions/{decision_id}/resolve")
     async def decisions_resolve(request: Request, decision_id: str) -> Response:
         """A human approver rules on an escalation. Never the proposer, never a proposing role."""
-        route = "/decisions/{id}/resolve"
-        caller: Caller | None = None
         try:
             caller = await app.state.identity.resolve(request.headers)
+        except GuardrailError as err:
+            return refuse(request, err, "/decisions/{id}/resolve")
+        return await rule(request, caller, decision_id, "/decisions/{id}/resolve")
+
+    async def rule(request: Request, caller: Caller, decision_id: str, route: str) -> Response:
+        """A ruling, from the REST route or the approval page: the same checks either way."""
+        try:
             body = await json_body(request)
             verdict = {"approve": "approved", "reject": "rejected"}.get(str(body.get("verdict")))
             if verdict is None:
@@ -784,6 +794,155 @@ def create_app(
             connector=connector.get("connector"), dry_run=delivered.dry_run,
         )
         return JSONResponse(record, headers={"x-aoa-request-id": request.state.request_id})
+
+    # -- the approval page ----------------------------------------------------------
+    def page_response(body: bytes, media_type: str, status: int = 200) -> Response:
+        return Response(body, status_code=status, media_type=media_type, headers=approvals.PAGE_HEADERS)
+
+    def back_to_page(error: str | None = None) -> RedirectResponse:
+        target = approvals.COOKIE_PATH + (f"?error={error}" if error else "")
+        return RedirectResponse(target, status_code=303, headers={"referrer-policy": "no-referrer", "cache-control": "no-store"})
+
+    def forget_session(response: Response) -> None:
+        for name in (approvals.SESSION_COOKIE, approvals.IDENTITY_COOKIE):
+            response.delete_cookie(name, path=approvals.COOKIE_PATH, secure=app.state.sign_in.secure,
+                                   httponly=name == approvals.SESSION_COOKIE, samesite="strict")
+
+    async def page_caller(request: Request) -> Caller:
+        """The person behind the approval page's session cookie, verified like any caller.
+
+        The cookie is a credential on these routes only. A request must still declare
+        its identity, carry no other credential, and (to change anything) come from
+        the page itself as JSON.
+        """
+        if any(request.headers.get(name) for name in CREDENTIAL_HEADERS):
+            raise GuardrailError(400, "ambiguous_credential", "The approval page uses its own session; send no other credential.")
+        token = request.cookies.get(approvals.SESSION_COOKIE)
+        if not token:
+            raise GuardrailError(401, "signed_out", "Sign in to rule on escalations.")
+        if request.method != "GET":
+            origin = request.headers.get("origin")
+            if origin and origin.rstrip("/").lower() != app.state.sign_in.origin:
+                raise GuardrailError(403, "cross_origin", "Rulings are accepted from the approval page only.")
+            if not request.headers.get("content-type", "").lower().startswith("application/json"):
+                raise GuardrailError(415, "json_required", "The approval page sends JSON.")
+        caller = await app.state.identity.resolve(
+            {"authorization": f"Bearer {token}", IDENTITY_HEADER: request.headers.get(IDENTITY_HEADER, "")}
+        )
+        if caller.credential != "oauth":
+            raise GuardrailError(403, "sign_in_required", "The approval page is for people who sign in.")
+        return caller
+
+    def approvable(caller: Caller) -> list[str]:
+        return sorted(name for name in app.state.policy.describe()["actions"]
+                      if app.state.policy.may_approve(caller.role, name))
+
+    @app.get("/approvals")
+    async def approvals_page() -> Response:
+        return page_response(approvals.page(), "text/html; charset=utf-8")
+
+    @app.get("/approvals/assets/{name}")
+    async def approvals_asset(name: str) -> Response:
+        found = approvals.asset(name)
+        if found is None:
+            return page_response(b"Not found", "text/plain; charset=utf-8", 404)
+        return page_response(*found)
+
+    @app.get("/approvals/login")
+    async def approvals_login(request: Request) -> Response:
+        """Start a sign-in: to Auto Ontology's authorization endpoint, with PKCE."""
+        try:
+            target, flow = await app.state.sign_in.start()
+        except approvals.SignInError as err:
+            audit(request, route="/approvals/login", method="GET", decision="deny", reason=err.code)
+            return back_to_page(err.code)
+        response = RedirectResponse(target, status_code=303, headers={"cache-control": "no-store"})
+        # Lax: it must come back on the redirect from the sign-in, which may be another site.
+        response.set_cookie(**app.state.sign_in.cookie(approvals.FLOW_COOKIE, flow, approvals.FLOW_TTL_S, same_site="lax"))
+        return response
+
+    @app.get("/approvals/callback")
+    async def approvals_callback(request: Request) -> Response:
+        """Finish a sign-in: check it is this browser's, exchange the code, verify the person."""
+        route = "/approvals/callback"
+        fetch_mode = request.headers.get("sec-fetch-mode")
+        if fetch_mode and fetch_mode != "navigate":
+            # Upstream's sign-in pages also fetch this address in the background (meant for
+            # desktop MCP clients). Only the browser's own navigation completes a sign-in.
+            return Response(status_code=204, headers={"cache-control": "no-store"})
+        try:
+            token, lifetime = await app.state.sign_in.finish(request.query_params, request.cookies.get(approvals.FLOW_COOKIE))
+            caller = await app.state.identity.verify(token)
+            if caller.credential != "oauth":
+                raise GuardrailError(403, "sign_in_required", "The approval page is for people who sign in.")
+        except (approvals.SignInError, GuardrailError) as err:
+            audit(request, route=route, method="GET", decision="deny", reason=err.code)
+            response = back_to_page(err.code)
+        else:
+            audit(request, route=route, method="GET", identity=caller.identity, role=caller.role,
+                  credential=caller.credential, decision="signed_in")
+            response = back_to_page()
+            response.set_cookie(**app.state.sign_in.cookie(approvals.SESSION_COOKIE, token, lifetime))
+            response.set_cookie(**app.state.sign_in.cookie(
+                approvals.IDENTITY_COOKIE, approvals.identity_cookie_value(caller.identity), lifetime, script_may_read=True,
+            ))
+        response.delete_cookie(approvals.FLOW_COOKIE, path=approvals.COOKIE_PATH, secure=app.state.sign_in.secure,
+                               httponly=True, samesite="lax")
+        return response
+
+    @app.post("/approvals/logout")
+    async def approvals_logout(request: Request) -> Response:
+        """Forget the session in this browser. Upstream's token lapses on its own (an hour by default)."""
+        identity = None
+        try:
+            identity = (await page_caller(request)).identity
+        except GuardrailError:
+            pass
+        audit(request, route="/approvals/logout", method="POST", identity=identity, decision="signed_out")
+        response = JSONResponse({"signed_out": True}, headers={"cache-control": "no-store"})
+        forget_session(response)
+        return response
+
+    @app.get("/approvals/api/me")
+    async def approvals_me(request: Request) -> Response:
+        try:
+            caller = await page_caller(request)
+        except GuardrailError as err:
+            return refuse(request, err, "/approvals/api/me")
+        return JSONResponse({"identity": caller.identity, "role": caller.role, "approves": approvable(caller)},
+                            headers={"cache-control": "no-store"})
+
+    @app.get("/approvals/api/decisions")
+    async def approvals_decisions(request: Request) -> Response:
+        """``view=waiting``: escalations this person may rule on, oldest first.
+        ``view=ruled``: escalations already ruled on or expired, newest first."""
+        route = "/approvals/api/decisions"
+        caller: Caller | None = None
+        try:
+            caller = await page_caller(request)
+            waiting = request.query_params.get("view", "waiting") != "ruled"
+            mine = set(approvable(caller))
+            found = await run_in_threadpool(
+                app.state.ledger.records, lambda r: r["action"] in mine and r["decision"] == ESCALATE,
+            )
+        except (GuardrailError, LedgerError) as err:
+            return refuse(request, as_guardrail(err), route, caller)
+        if waiting:
+            shown = sorted((r for r in found if r["status"] == "pending"), key=lambda r: r["ts"])
+        else:
+            def latest(r: dict[str, Any]) -> str:
+                expired = [str(r["expires"])] if r["status"] == "expired" and r.get("expires") else []
+                return max([r["ts"], *expired] + [str((r.get(k) or {}).get("ts") or "") for k in ("resolution", "outcome")])
+            shown = sorted((r for r in found if r["status"] != "pending"), key=latest, reverse=True)[:50]
+        return JSONResponse({"decisions": shown}, headers={"cache-control": "no-store"})
+
+    @app.post("/approvals/api/decisions/{decision_id}/resolve")
+    async def approvals_resolve(request: Request, decision_id: str) -> Response:
+        try:
+            caller = await page_caller(request)
+        except GuardrailError as err:
+            return refuse(request, err, "/approvals/api/decisions/{id}/resolve")
+        return await rule(request, caller, decision_id, "/approvals/api/decisions/{id}/resolve")
 
     return app
 

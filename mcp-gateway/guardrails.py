@@ -207,7 +207,7 @@ class IdentityResolver:
         if not token:
             raise GuardrailError(401, "anonymous", "No credential presented. Sign in, or send an agent API token.", True)
 
-        caller = await self._verify(token)
+        caller = await self.verify(token)
 
         declared = (headers.get(IDENTITY_HEADER) or "").strip().lower()
         if self._enforce_header:
@@ -223,7 +223,16 @@ class IdentityResolver:
                     403, "identity_mismatch",
                     f"'{IDENTITY_HEADER}' does not match the authenticated caller.",
                 )
+        return caller
 
+    async def verify(self, token: str) -> Caller:
+        """The verified caller a credential belongs to, without a declaration to match.
+
+        :meth:`resolve` is the door for requests. This is used on its own only where
+        the gateway itself has just been handed the credential by upstream (the
+        approval page's sign-in), so there is no declaration yet.
+        """
+        caller = await self._verify(token)
         if caller.identity.lower() in self._blocked or caller.subject.lower() in self._blocked:
             raise GuardrailError(
                 403, "identity_blocked",

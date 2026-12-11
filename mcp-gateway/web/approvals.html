@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Approvals · Auto Ontology Accelerator</title>
+  <link rel="stylesheet" href="/approvals/assets/approvals.css">
+  <script src="/approvals/assets/approvals.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><span><b>Approvals</b> · Auto Ontology Accelerator</span></div>
+    <div class="who" id="who" hidden>
+      <span id="who-name"></span>
+      <span class="role" id="who-role"></span>
+      <button type="button" class="link" id="sign-out">Sign out</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <p class="flash" id="flash" role="status" hidden></p>
+
+    <section id="signed-out" hidden>
+      <h1>Rule on what your agents could not decide alone</h1>
+      <p>Actions an agent proposes beyond the limits in its policy wait here for a person named as an approver in the workflow contracts. Sign in with your Auto Ontology account; the gateway checks who you are with Auto Ontology and records every ruling under your address.</p>
+      <p><a class="button primary" href="/approvals/login">Sign in with Auto Ontology</a></p>
+    </section>
+
+    <section id="signed-in" hidden>
+      <p class="notice" id="no-role" hidden>You are signed in, but no workflow contract names you as an approver, so there is nothing for you to rule on. Approvers are listed by the address they sign in with; ask whoever maintains the contracts.</p>
+      <div id="queues" hidden>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" class="tab" id="tab-waiting" aria-selected="true">Waiting <span class="count" id="count-waiting">0</span></button>
+          <button type="button" role="tab" class="tab" id="tab-ruled" aria-selected="false">Ruled and expired</button>
+          <button type="button" class="link refresh" id="refresh">Refresh</button>
+        </div>
+        <p class="muted" id="approves"></p>
+        <div id="list" aria-live="polite"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap foot muted">Each ruling is written to the gateway's decision ledger with your address and role. The proposing agent cannot rule on its own proposal, and nothing here changes a policy.</footer>
+</body>
+</html>
