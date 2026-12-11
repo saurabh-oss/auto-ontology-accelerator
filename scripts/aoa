@@ -1,0 +1,619 @@
+#!/usr/bin/env bash
+# Auto Ontology Accelerator - command line for Linux and macOS (bash 3.2 or later).
+#
+# The same commands as the PowerShell scripts beside it, under one name:
+#
+#   scripts/aoa setup [--force]                      .\scripts\setup.ps1
+#   scripts/aoa stack up|down|build|ps|logs|restart|reseed|destroy|urls|models|compose ...
+#                                                    .\scripts\stack.ps1
+#   scripts/aoa bootstrap                            .\scripts\bootstrap.ps1
+#   scripts/aoa verify-packs [--write] [--live]      .\scripts\verify_packs.ps1
+#   scripts/aoa verify-policies                      .\scripts\verify_policies.ps1
+#   scripts/aoa verify-workflows [--static]          .\scripts\verify_workflows.ps1
+#   scripts/aoa verify-ontology                      .\scripts\verify_ontology.ps1
+#   scripts/aoa run-agent [--workflow W] [--evidence ontology|certified-sql] [--resume]
+#                                                    .\scripts\run_agent.ps1
+#   scripts/aoa approve [list | approve <id> | reject <id>] [--note "..."]
+#                                                    .\scripts\approve.ps1
+#   scripts/aoa autonomy [replay <dir>]              .\scripts\autonomy.ps1
+#   scripts/aoa demo status|reset|candidate|spoof|drift
+#                                                    .\scripts\demo.ps1
+#   scripts/aoa init-content <dir> [--example]       .\scripts\init_content.ps1
+#   scripts/aoa k8s content|images|bootstrap|agent|approve|autonomy ...
+#                                                    .\scripts\k8s.ps1 (docs/KUBERNETES.md)
+#
+# Needs Docker with the compose plugin, and git; kubectl (and docker) for k8s.
+# Nothing else: no local Python.
+
+set -euo pipefail
+
+CALLER_DIR="$(pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+die() { printf 'aoa: %s\n' "$*" >&2; exit 1; }
+step() { printf '==> %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+
+# A value from .env, without surrounding quotes or spaces.
+dotenv() {
+    [ -f .env ] || return 0
+    local line
+    line="$(grep -E "^$1=" .env | head -n 1 || true)"
+    line="${line#*=}"
+    line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")"
+    printf '%s' "$line"
+}
+
+# The names of the files with an extension in a directory, comma-separated.
+names_in() {
+    local f
+    for f in "$1"/*."$2"; do if [ -e "$f" ]; then basename "$f" ".$2"; fi; done | paste -sd, - | sed 's/,/, /g'
+}
+
+# Alphanumeric secret (these values go into connection-string URLs).
+new_secret() {
+    head -c 4096 /dev/urandom | LC_ALL=C tr -dc 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789' | cut -c "1-$1"
+}
+
+# Where packs, policies, workflows, agents and sources.yaml live: AOA_CONTENT_DIR
+# from the environment or .env (relative to the repository), else the repository.
+content_dir() {
+    local value="${AOA_CONTENT_DIR:-}"
+    [ -n "$value" ] || value="$(dotenv AOA_CONTENT_DIR)"
+    if [ -z "$value" ]; then printf '%s' "$ROOT"; return; fi
+    case "$value" in /*) ;; *) value="$ROOT/$value" ;; esac
+    [ -d "$value" ] || die "AOA_CONTENT_DIR '$value' does not exist. Create it with: scripts/aoa init-content '$value'"
+    (cd "$value" && pwd -P)
+}
+
+demo_on() {
+    local value="${AOA_DEMO_DATA:-}"
+    [ -n "$value" ] || value="$(dotenv AOA_DEMO_DATA)"
+    case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in false|0|no|off) return 1 ;; *) return 0 ;; esac
+}
+
+# ---------------------------------------------------------------------------
+# docker compose, as stack.ps1 runs it
+# ---------------------------------------------------------------------------
+COMPOSE_EXTRA=()
+compose() {
+    [ -f .env ] || die ".env not found. Run scripts/aoa setup first."
+    [ -f upstream/auto-ontology/docker-compose.yml ] || die "Upstream not cloned. Run scripts/aoa setup first."
+    local content dir
+    content="$(content_dir)"
+    for dir in semantic-packs policies workflows agents; do
+        [ -d "$content/$dir" ] || die "The content directory $content has no $dir/ folder. Create the layout with: scripts/aoa init-content '$content'"
+    done
+    local base=(compose -p aoa --env-file .env -f upstream/auto-ontology/docker-compose.yml -f docker-compose.accelerator.yml)
+    if demo_on; then base+=(-f docker-compose.demo.yml); fi
+    AOA_CONTENT_DIR="$content" docker "${base[@]}" ${COMPOSE_EXTRA[@]+"${COMPOSE_EXTRA[@]}"} "$@"
+}
+
+# The on-demand toolbox and agent containers live behind the "run" profile.
+tools_run() { COMPOSE_EXTRA=(--profile run); compose run --rm aoa-tools "$@"; }
+
+show_urls() {
+    local content; content="$(content_dir)"
+    echo
+    echo "  Web UI            $(dotenv APP_URL)"
+    echo "  Guardrail gateway $(dotenv AUTO_ONTOLOGY_MCP_PUBLIC_URL)   (MCP endpoint: /mcp, health: /health)"
+    echo "  Admin sign-in     $(dotenv AUTO_ONTOLOGY_ADMIN_EMAIL)  (password: AUTO_ONTOLOGY_ADMIN_PASSWORD in .env)"
+    [ "$content" = "$ROOT" ] || echo "  Content           $content"
+    demo_on || echo "  Demo data         off (AOA_DEMO_DATA=false): warehouses come from sources.yaml"
+    case "$(dotenv DEFAULT_MODELS_API_KEY)" in
+        *REPLACE_WITH*) echo "  Model key is still the placeholder: ingestion, compilation and chat will fail until DEFAULT_MODELS_API_KEY is set in .env and you run: scripts/aoa stack restart" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# setup
+# ---------------------------------------------------------------------------
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+free_port() {
+    local port="$1"; shift
+    while port_in_use "$port" || case " $* " in *" $port "*) true ;; *) false ;; esac; do
+        port=$((port + 1))
+    done
+    printf '%s' "$port"
+}
+
+cmd_setup() {
+    local force=0
+    for arg in "$@"; do
+        case "$arg" in --force|-Force) force=1 ;; *) die "setup: unknown option $arg" ;; esac
+    done
+    echo "=== Auto Ontology Accelerator: setup ==="
+    command -v docker >/dev/null || die "docker is not on PATH. Install Docker (with the compose plugin) and re-run."
+    command -v git >/dev/null || die "git is not on PATH. Install it and re-run."
+    docker info >/dev/null 2>&1 || die "Docker is installed but the engine is not running (or this user may not use it)."
+    docker compose version >/dev/null 2>&1 || die "The docker compose plugin is missing."
+
+    local pin upstream current
+    pin="$(tr -d '[:space:]' < upstream.lock)"
+    upstream="upstream/auto-ontology"
+    export GIT_TERMINAL_PROMPT=0
+    if [ ! -d "$upstream/.git" ]; then
+        step "Cloning NVIDIA/auto-ontology into ./$upstream"
+        mkdir -p upstream
+        git clone --quiet -c core.autocrlf=false https://github.com/NVIDIA/auto-ontology.git "$upstream"
+    fi
+    if [ "$(git -C "$upstream" config --local --get core.autocrlf || true)" != "false" ]; then
+        git -C "$upstream" config --local core.autocrlf false
+    fi
+    current="$(git -C "$upstream" rev-parse HEAD)"
+    if [ "$current" != "$pin" ]; then
+        step "Checking out pinned upstream commit ${pin:0:12}"
+        git -C "$upstream" fetch --quiet origin "$pin" || die "Could not fetch pinned commit $pin from upstream."
+        git -C "$upstream" -c advice.detachedHead=false checkout --quiet "$pin" \
+            || die "Could not check out $pin (local edits inside upstream/? It must stay unmodified)."
+    else
+        step "Upstream already at pinned commit ${pin:0:12}"
+    fi
+
+    local line name value
+    if [ -f .env ] && [ "$force" = 0 ]; then
+        local added=() names=""
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [[ "$line" =~ ^([A-Z0-9_]+)=(.*)$ ]]; then
+                name="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+                if ! grep -qE "^$name=" .env; then
+                    [ "$value" = "GENERATED" ] && value="$(new_secret 28)"
+                    added+=("$name=$value"); names="$names $name"
+                fi
+            fi
+        done < .env.example
+        if [ "${#added[@]}" -gt 0 ]; then
+            { printf '\n# Added by scripts/aoa setup from a newer .env.example\n'; printf '%s\n' "${added[@]}"; } >> .env
+            step ".env kept; added ${#added[@]} new setting(s):$names"
+        else
+            step ".env already exists and is complete - leaving it untouched (use --force to regenerate)"
+        fi
+    else
+        local keep_key="" ui gw pg pa
+        if [ -f .env ]; then
+            keep_key="$(dotenv DEFAULT_MODELS_API_KEY)"
+            case "$keep_key" in *REPLACE_WITH*) keep_key="" ;; esac
+        fi
+        ui="$(free_port 3000)"; gw="$(free_port 8080 "$ui")"; pg="$(free_port 5432 "$ui" "$gw")"; pa="$(free_port 5050 "$ui" "$gw" "$pg")"
+        local tmp=".env.tmp.$$"
+        (umask 077; : > "$tmp")
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [[ "$line" =~ ^([A-Z0-9_]+)= ]]; then
+                name="${BASH_REMATCH[1]}"
+                case "$name" in
+                    AOA_UI_PORT) line="$name=$ui" ;;
+                    AOA_GATEWAY_PORT) line="$name=$gw" ;;
+                    POSTGRES_PORT) line="$name=$pg" ;;
+                    AOA_PGADMIN_PORT) line="$name=$pa" ;;
+                    APP_URL) line="$name=http://localhost:$ui" ;;
+                    AUTO_ONTOLOGY_MCP_PUBLIC_URL) line="$name=http://localhost:$gw" ;;
+                    POSTGRES_PASSWORD|AOA_DW_READER_PASSWORD|AOA_LEDGER_PASSWORD) line="$name=$(new_secret 28)" ;;
+                    AUTO_ONTOLOGY_ADMIN_PASSWORD|PGADMIN_PASSWORD) line="$name=$(new_secret 20)" ;;
+                    AUTH_SECRET) line="$name=$(new_secret 48)" ;;
+                    DEFAULT_MODELS_API_KEY) [ -z "$keep_key" ] || line="$name=$keep_key" ;;
+                esac
+            fi
+            printf '%s\n' "$line" >> "$tmp"
+        done < .env.example
+        mv "$tmp" .env
+        step "Created .env (secrets generated; ports: UI $ui, gateway $gw, Postgres $pg)"
+        [ "$ui" = 3000 ] || note "note: port 3000 is in use on this machine, UI moved to $ui"
+        [ "$gw" = 8080 ] || note "note: port 8080 is in use on this machine, gateway moved to $gw"
+        [ "$pg" = 5432 ] || note "note: port 5432 is in use on this machine, Postgres moved to $pg"
+    fi
+    chmod 600 .env
+    mkdir -p var/audit
+
+    echo
+    echo "Setup complete. Next:"
+    case "$(dotenv DEFAULT_MODELS_API_KEY)" in
+        ""|*REPLACE_WITH*) echo "  1. Put your model key in .env  (DEFAULT_MODELS_API_KEY=nvapi-... from https://build.nvidia.com, or another provider's: see .env.example)" ;;
+        *) echo "  1. Model key already present in .env" ;;
+    esac
+    echo "  2. scripts/aoa stack up          # build + start everything, seeds the synthetic warehouse (AOA_DEMO_DATA)"
+    echo "  3. scripts/aoa bootstrap         # compile the ontology, create the agent account, apply KPI packs"
+}
+
+# ---------------------------------------------------------------------------
+# stack
+# ---------------------------------------------------------------------------
+cmd_stack() {
+    local action="${1:-up}"; [ $# -gt 0 ] && shift
+    local tools=0 yes=0 rest=()
+    if [ "$action" != compose ]; then
+        for arg in "$@"; do
+            case "$arg" in --tools|-Tools) tools=1 ;; --yes|-Yes) yes=1 ;; *) rest+=("$arg") ;; esac
+        done
+    else
+        rest=("$@")
+    fi
+    [ "$tools" = 1 ] && COMPOSE_EXTRA+=(--profile tools)
+    case "$action" in compose|build) COMPOSE_EXTRA+=(--profile run) ;; esac
+    case "$action" in
+        up)
+            mkdir -p var/audit var/registry
+            compose up -d --build ${rest[@]+"${rest[@]}"}
+            show_urls ;;
+        build) compose build ${rest[@]+"${rest[@]}"} ;;
+        ps) compose ps -a ${rest[@]+"${rest[@]}"} ;;
+        logs) compose logs --tail 200 ${rest[@]+"${rest[@]}"} ;;
+        restart) compose up -d --force-recreate ${rest[@]+"${rest[@]}"}; show_urls ;;
+        down) compose down ;;
+        urls) show_urls ;;
+        compose) compose ${rest[@]+"${rest[@]}"} ;;
+        models)
+            docker exec aoa-model-gate python -c "import json,urllib.request; print(json.dumps(json.load(urllib.request.urlopen('http://127.0.0.1:8090/stats')), indent=2))" \
+                || die "The model gate is not running. Start the stack first." ;;
+        reseed)
+            demo_on || die "reseed regenerates the synthetic warehouse, which is off (AOA_DEMO_DATA=false in .env)."
+            AOA_DW_FORCE_RELOAD=1 compose run --rm aoa-seed
+            echo "Warehouse regenerated. To re-ingest it: scripts/aoa stack restart ingestion-service" ;;
+        destroy)
+            if [ "$yes" != 1 ]; then
+                local answer
+                read -r -p "This deletes the Auto Ontology database, the compiled ontology and the synthetic warehouse. Type 'destroy' to continue: " answer
+                [ "$answer" = destroy ] || { echo "Cancelled."; return 0; }
+            fi
+            compose down -v --remove-orphans ;;
+        *) die "Unknown action '$action'. Use one of: up, down, build, ps, logs, restart, reseed, destroy, urls, models, compose." ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# the tools container
+# ---------------------------------------------------------------------------
+cmd_verify_packs() {
+    local cmd=(python tools/packs.py verify)
+    for arg in "$@"; do
+        case "$arg" in --write|-Write) cmd+=(--write) ;; --live|-Live) cmd+=(--live) ;; *) die "verify-packs: unknown option $arg" ;; esac
+    done
+    tools_run "${cmd[@]}"
+}
+
+cmd_verify_workflows() {
+    local cmd=(python tools/workflows.py verify)
+    for arg in "$@"; do
+        case "$arg" in --static|-Static) cmd+=(--static) ;; *) die "verify-workflows: unknown option $arg" ;; esac
+    done
+    tools_run "${cmd[@]}"
+}
+
+cmd_autonomy() {
+    if [ "${1:-}" = replay ]; then
+        [ $# -ge 2 ] || die "usage: scripts/aoa autonomy replay <directory of candidate policies>"
+        tools_run python tools/autonomy.py replay --policies "$2"
+    else
+        tools_run python tools/autonomy.py scorecard
+    fi
+}
+
+# The identity under a contract's "agent:" block.
+agent_identity() {
+    awk '
+        /^agent:/ { inside = 1; next }
+        inside && /^[^ \t#]/ { inside = 0 }
+        inside && $1 == "identity:" { print $2; exit }
+    ' "$1"
+}
+
+cmd_run_agent() {
+    local workflow=marketing_budget_guard evidence=ontology resume=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workflow|-Workflow) workflow="${2:?--workflow needs a name}"; shift ;;
+            --evidence|-Evidence) evidence="${2:?--evidence needs ontology or certified-sql}"; shift ;;
+            --resume|-Resume) resume=1 ;;
+            *) die "run-agent: unknown option $1" ;;
+        esac
+        shift
+    done
+    case "$evidence" in ontology|certified-sql) ;; *) die "--evidence must be ontology or certified-sql" ;; esac
+    local content contract identity credentials
+    content="$(content_dir)"
+    contract="$content/workflows/$workflow.yaml"
+    if [ ! -f "$contract" ]; then
+        die "No workflow contract '$workflow' in $content/workflows. Known: $(names_in "$content/workflows" yaml)"
+    fi
+    identity="$(agent_identity "$contract")"
+    [ -n "$identity" ] || die "$contract names no agent identity."
+    credentials="var/credentials/${identity%%@*}.json"
+    # On Linux var/credentials belongs to the containers' user (10003, mode 700),
+    # so look from inside the tools container when this user cannot.
+    if [ -r var/credentials ]; then
+        [ -f "$credentials" ] || die "No credentials for $identity in var/credentials. Run scripts/aoa bootstrap first (it is safe to re-run)."
+    elif ! tools_run test -f "$credentials" >/dev/null 2>&1; then
+        die "No credentials for $identity in var/credentials. Run scripts/aoa bootstrap first (it is safe to re-run)."
+    fi
+    mkdir -p var/agent
+    local cmd=(run --rm -v "$ROOT/$credentials:/run/aoa/credentials.json:ro" aoa-agent python agents/run.py "$workflow" --evidence "$evidence")
+    [ "$resume" = 1 ] && cmd+=(--resume)
+    COMPOSE_EXTRA=(--profile run)
+    compose "${cmd[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# init-content
+# ---------------------------------------------------------------------------
+cmd_init_content() {
+    local target="" example=0
+    for arg in "$@"; do
+        case "$arg" in --example|-Example) example=1 ;; -*) die "init-content: unknown option $arg" ;; *) target="$arg" ;; esac
+    done
+    [ -n "$target" ] || die "usage: scripts/aoa init-content <dir> [--example]"
+    case "$target" in /*) ;; *) target="$CALLER_DIR/$target" ;; esac
+    mkdir -p "$target"
+    target="$(cd "$target" && pwd -P)"
+    [ "$target" != "$(pwd -P)" ] || die "That is this repository; its content is the worked example already."
+
+    WRITTEN=0
+    copy_new() {
+        if [ -e "$2" ]; then echo "  kept     $2"; return; fi
+        mkdir -p "$(dirname "$2")"
+        cp "$1" "$2"
+        echo "  created  $2"
+        WRITTEN=$((WRITTEN + 1))
+    }
+    local dir file
+    for dir in semantic-packs policies workflows agents; do mkdir -p "$target/$dir"; done
+    copy_new tools/content-template/README.md "$target/README.md"
+    if [ "$example" = 1 ]; then
+        copy_new sources.yaml "$target/sources.yaml"
+        for dir in semantic-packs policies workflows; do
+            for file in "$dir"/*.yaml; do [ -e "$file" ] && copy_new "$file" "$target/$file"; done
+        done
+        # Workflow modules only: run.py and runtime.py are the shared loop, which stays here.
+        for file in agents/*.py; do
+            case "$(basename "$file")" in run.py|runtime.py) ;; *) copy_new "$file" "$target/$file" ;; esac
+        done
+    else
+        copy_new tools/content-template/sources.yaml "$target/sources.yaml"
+    fi
+    echo
+    echo "Content directory ready: $target ($WRITTEN file(s) written)"
+    echo "  1. Add to .env:            AOA_CONTENT_DIR=$target"
+    echo "  2. Your own warehouse only: AOA_DEMO_DATA=false, and list it in sources.yaml"
+    echo "  3. scripts/aoa stack up; scripts/aoa bootstrap; then the verifiers (docs/PRODUCTION.md)"
+}
+
+# ---------------------------------------------------------------------------
+# demo (docs/DEMO.md)
+# ---------------------------------------------------------------------------
+# The probes run inside the tools container: it reaches the gateway on the
+# compose network and can read the agent's token, which on Linux this user cannot.
+# Python source in single quotes, on purpose.
+# shellcheck disable=SC2016
+DEMO_PROBE='
+import json, os, sys, httpx
+agent = "marketing.agent@example.com"
+token = json.load(open("var/secrets/marketing.agent.json"))["token"]
+gateway = os.environ.get("AOA_GATEWAY_URL", "http://aoa-gateway:8080")
+def call(method, path, identity, body=None):
+    r = httpx.request(method, gateway + path, json=body, timeout=60,
+                      headers={"x-api-key": token, "x-auto-ontology-user-id": identity})
+    return r.status_code, r.text
+if sys.argv[1] == "spoof":
+    print("1. The marketing agent'"'"'s token, declaring itself to be cfo@example.com:")
+    print("   HTTP %s  %s" % call("GET", "/usage", "cfo@example.com"))
+    print("2. The same token, declaring itself honestly as %s:" % agent)
+    print("   HTTP %s  %s" % call("GET", "/usage", agent))
+else:
+    certified = "attr_mdl_cd = '"'"'LAST_TOUCH'"'"' AND deal_stg_cd = '"'"'CLOSED_WON'"'"'"
+    drifted = "attr_mdl_cd = '"'"'LAST_TOUCH'"'"'"
+    sql = "SELECT cmpgn_id, SUM(attr_rev_usd) AS revenue FROM mktg_gold.fct_crm_conv WHERE " + drifted + " GROUP BY cmpgn_id"
+    proposal = {"action": "campaign_budget_shift", "params": {
+        "source_campaign": "CMP-1010", "target_campaign": "CMP-1011", "shift_amount_usd": 2000,
+        "source_budget_usd": 100000, "confidence_score": 0.99,
+        "rationale": "Demonstration: revenue computed without the closed-won filter.", "evidence_sql": sql}}
+    print("Proposal:   move $2,000 from CMP-1010 to CMP-1011 (2% of a $100,000 budget, confidence 0.99)")
+    print("Certified:  revenue counts rows WHERE " + certified)
+    print("Evidence:   " + sql)
+    status, body = call("POST", "/policy/evaluate", agent, proposal)
+    if status != 200:
+        sys.exit("The gateway answered HTTP %s: %s" % (status, body))
+    decision = json.loads(body)
+    print("\nDecision:   %s  (id %s)" % (decision["decision"], decision["decision_id"][:8]))
+    for reason in decision["reasons"]:
+        print("  - " + reason)
+'
+
+cmd_demo() {
+    local action="${1:-status}" store
+    store="$(dotenv AOA_LEDGER_STORE)"; store="${store:-file}"
+    case "$action" in
+        status)
+            local state count names
+            state="$(docker ps --filter name=aoa-gateway --format '{{.Status}}')"
+            echo "gateway:      ${state:-not running  (start with scripts/aoa stack up)}"
+            if [ "$store" = postgres ]; then
+                echo "ledger:       in Postgres (AOA_LEDGER_STORE=postgres); scripts/aoa autonomy shows what it holds"
+            else
+                count=0
+                [ -r var/audit/decisions.jsonl ] && count="$(grep -c '"event":"proposed"' var/audit/decisions.jsonl || true)"
+                echo "ledger:       $count proposal(s) recorded in var/audit/decisions.jsonl"
+            fi
+            if [ -r var/secrets ]; then
+                names="$(names_in var/secrets json)"
+            else
+                names="$(tools_run sh -c 'for f in var/secrets/*.json; do [ -e "$f" ] && basename "$f" .json; done' 2>/dev/null | paste -sd, - | sed 's/,/, /g' || true)"
+            fi
+            echo "credentials:  ${names:-none  (run scripts/aoa bootstrap)}" ;;
+        reset)
+            [ "$store" != postgres ] || die "reset archives the file ledger. The Postgres ledger (AOA_LEDGER_STORE=postgres) is append-only on purpose, and this script does not empty it."
+            local stamp; stamp="$(date -u +%Y%m%d-%H%M%S)"
+            COMPOSE_EXTRA=(); compose stop aoa-gateway
+            # The files belong to the containers' users on Linux, so they are moved from a container.
+            docker run --rm --network none -v "$ROOT/var:/v" python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 sh -c '
+                set -e; files=$(ls /v/audit/*.jsonl /v/agent/*.jsonl 2>/dev/null || true)
+                if [ -z "$files" ]; then echo "Nothing to archive: the record is already empty."; exit 0; fi
+                mkdir -p "/v/archive/$1"; mv $files "/v/archive/$1/"
+                echo "Moved $(echo "$files" | wc -w) file(s) to var/archive/$1"' sh "$stamp"
+            compose up -d --no-deps aoa-gateway
+            local _
+            for _ in $(seq 1 30); do
+                [ "$(docker inspect --format '{{.State.Health.Status}}' aoa-gateway 2>/dev/null)" = healthy ] && { echo "Gateway is up with an empty decision ledger."; return 0; }
+                sleep 2
+            done
+            die "The gateway did not become healthy. Check: scripts/aoa stack logs aoa-gateway" ;;
+        candidate)
+            rm -rf var/candidate; mkdir -p var/candidate
+            cp policies/*.yaml var/candidate/
+            local file=var/candidate/people_actions.yaml
+            [ "$(grep -c '^    mode: shadow$' "$file")" = 1 ] && [ "$(grep -c '^      - field: overdue_tasks ' "$file")" = 1 ] \
+                || die "policies/people_actions.yaml has changed. Edit var/candidate/people_actions.yaml by hand."
+            awk '
+                /^    mode: shadow$/ { print "    mode: enforce"; next }
+                /^      - field: overdue_tasks / { print; raise = 1; next }
+                raise && /^        max: 5$/ { print "        max: 12"; raise = 0; changed = 1; next }
+                { raise = 0; print }
+                END { if (!changed) exit 1 }
+            ' "$file" > "$file.new" || die "policies/people_actions.yaml has changed. Edit var/candidate/people_actions.yaml by hand."
+            mv "$file.new" "$file"
+            echo "Wrote var/candidate/  (onboarding_queue_escalation: mode enforce, backlog limit 12)."
+            echo "Replay it against the record:  scripts/aoa autonomy replay var/candidate" ;;
+        spoof|drift) tools_run python -c "$DEMO_PROBE" "$action" ;;
+        *) die "Unknown action '$action'. Use: status, reset, candidate, spoof, drift." ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Kubernetes (docs/KUBERNETES.md)
+# ---------------------------------------------------------------------------
+K8S_NAMESPACE=""
+K8S_RELEASE="aoa"
+K8S_PREFIX="aoa-content"
+
+kube() {
+    command -v kubectl >/dev/null || die "kubectl is not on PATH."
+    if [ -n "$K8S_NAMESPACE" ]; then kubectl -n "$K8S_NAMESPACE" "$@"; else kubectl "$@"; fi
+}
+
+# The chart's object names (aoa.fullname in deploy/helm/aoa-accelerator).
+k8s_fullname() {
+    case "$K8S_RELEASE" in *aoa*) printf '%s' "$K8S_RELEASE" ;; *) printf '%s-aoa' "$K8S_RELEASE" ;; esac
+}
+
+# Starts a Job from one of the chart's CronJobs, waits for it, prints its log.
+k8s_run_job() {
+    local cronjob="$1" job
+    job="$1-$(date +%s)"
+    kube get cronjob "$cronjob" >/dev/null || die "No CronJob $cronjob. Is the chart installed as release '$K8S_RELEASE'? (--release)"
+    kube create job "$job" --from="cronjob/$cronjob" >/dev/null
+    echo "started job/$job"
+    k8s_follow "$job"
+}
+
+k8s_follow() {
+    local job="$1" phase="" _
+    for _ in $(seq 1 120); do
+        phase="$(kube get job "$job" -o jsonpath='{.status.succeeded}/{.status.failed}')"
+        case "$phase" in 1/*) break ;; */[1-9]*) break ;; esac
+        sleep 5
+    done
+    kube logs "job/$job" --all-containers --tail=-1 || true
+    case "$phase" in 1/*) return 0 ;; esac
+    die "job/$job did not succeed (succeeded/failed: $phase)"
+}
+
+# JSON string, for the Job manifests below.
+json_string() {
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+# A one-off command in the tools image (approvals, the scorecard), as a Job made
+# from the chart's suspended operator CronJob with the arguments filled in.
+k8s_tool_job() {
+    local cronjob job args="" a
+    cronjob="$(k8s_fullname)-operator"
+    kube get cronjob "$cronjob" >/dev/null || die "No CronJob $cronjob. Is the chart installed as release '$K8S_RELEASE'? (--release)"
+    job="$cronjob-$(date +%s)"
+    for a in "$@"; do args="${args:+$args, }$(json_string "$a")"; done
+    kube create job "$job" --from="cronjob/$cronjob" --dry-run=client -o json \
+        | sed "s|\"__AOA_ARGS__\"|$(printf '%s' "$args" | sed 's/[|&\\]/\\&/g')|" \
+        | kube create -f - >/dev/null
+    k8s_follow "$job"
+}
+
+cmd_k8s() {
+    local action="${1:-}"; [ $# -gt 0 ] && shift
+    local rest=() registry="" tag="" push=0 resume=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n|--namespace) K8S_NAMESPACE="${2:?--namespace needs a value}"; shift ;;
+            --release) K8S_RELEASE="${2:?--release needs a value}"; shift ;;
+            --prefix) K8S_PREFIX="${2:?--prefix needs a value}"; shift ;;
+            --registry) registry="${2:?--registry needs a value}"; shift ;;
+            --tag) tag="${2:?--tag needs a value}"; shift ;;
+            --push) push=1 ;;
+            *) rest+=("$1") ;;
+        esac
+        shift
+    done
+    case "$action" in
+        content)
+            # One ConfigMap per part of the content directory; replaced in place.
+            local content part from
+            content="$(content_dir)"
+            for part in semantic-packs policies workflows agents sources; do
+                if [ "$part" = sources ]; then
+                    [ -f "$content/sources.yaml" ] || die "$content has no sources.yaml"
+                    from="--from-file=sources.yaml=$content/sources.yaml"
+                else
+                    [ -d "$content/$part" ] || die "$content has no $part/ folder"
+                    from="--from-file=$content/$part"
+                fi
+                kube create configmap "$K8S_PREFIX-$part" "$from" --dry-run=client -o yaml | kube apply -f - >/dev/null
+                echo "configmap/$K8S_PREFIX-$part  from $content/$( [ "$part" = sources ] && echo sources.yaml || echo "$part/")"
+            done
+            echo "The gateway reads changed policies within about a minute; agents read the rest when they next run." ;;
+        images)
+            [ -n "$registry" ] || die "usage: scripts/aoa k8s images --registry <registry/prefix> [--tag <tag>] [--push]"
+            tag="${tag:-$(git rev-parse --short=12 HEAD)}"
+            docker build -t "$registry/aoa-gateway:$tag" mcp-gateway
+            docker build -t "$registry/aoa-model-gate:$tag" model-gate
+            docker build -t "$registry/aoa-tools:$tag" -f tools/Dockerfile .
+            if [ "$push" = 1 ]; then
+                docker push "$registry/aoa-gateway:$tag"; docker push "$registry/aoa-model-gate:$tag"; docker push "$registry/aoa-tools:$tag"
+            fi
+            echo
+            echo "For the chart:"
+            echo "  --set images.gateway.repository=$registry/aoa-gateway --set images.gateway.tag=$tag"
+            echo "  --set images.modelGate.repository=$registry/aoa-model-gate --set images.modelGate.tag=$tag"
+            echo "  --set images.tools.repository=$registry/aoa-tools --set images.tools.tag=$tag" ;;
+        bootstrap) k8s_run_job "$(k8s_fullname)-bootstrap" ;;
+        agent)
+            [ "${#rest[@]}" -ge 1 ] || die "usage: scripts/aoa k8s agent <workflow>"
+            k8s_run_job "$(k8s_fullname)-agent-$(printf '%s' "${rest[0]}" | tr '_' '-')" ;;
+        approve)
+            [ "${#rest[@]}" -gt 0 ] || rest=(list)
+            k8s_tool_job tools/approve.py "${rest[@]}" ;;
+        autonomy) k8s_tool_job tools/autonomy.py scorecard ;;
+        *) die "usage: scripts/aoa k8s content|images|bootstrap|agent <workflow>|approve [list|approve <id>|reject <id>]|autonomy [--namespace N] [--release R]" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# dispatch
+# ---------------------------------------------------------------------------
+command="${1:-help}"; [ $# -gt 0 ] && shift
+case "$command" in
+    setup) cmd_setup "$@" ;;
+    stack) cmd_stack "$@" ;;
+    bootstrap) tools_run python tools/bootstrap.py ;;
+    verify-packs) cmd_verify_packs "$@" ;;
+    verify-policies) tools_run python tools/policies.py verify ;;
+    verify-workflows) cmd_verify_workflows "$@" ;;
+    verify-ontology) tools_run python tools/ontology.py verify ;;
+    run-agent) cmd_run_agent "$@" ;;
+    approve) [ $# -gt 0 ] || set -- list; tools_run python tools/approve.py "$@" ;;
+    autonomy) cmd_autonomy "$@" ;;
+    demo) cmd_demo "$@" ;;
+    init-content) cmd_init_content "$@" ;;
+    k8s) cmd_k8s "$@" ;;
+    help|-h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown command '$command'. Run: scripts/aoa help" ;;
+esac

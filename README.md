@@ -23,6 +23,7 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | Understand ontologies, Auto Ontology and this project from scratch | [`docs/CONCEPTS.md`](docs/CONCEPTS.md) |
 | Build a governed agentic workflow of your own | [`docs/WORKFLOWS.md`](docs/WORKFLOWS.md) |
 | Run it on your own definitions and warehouse | [`docs/PRODUCTION.md`](docs/PRODUCTION.md) |
+| Run it on Kubernetes | [`docs/KUBERNETES.md`](docs/KUBERNETES.md) |
 | Plan this on Databricks with Unity Catalog, Snowflake, BigQuery or others | [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) |
 | See two use cases played back, step by step | [the website](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases), or [below](#two-worked-use-cases) |
 | Demonstrate it to someone, step by step | [`docs/DEMO.md`](docs/DEMO.md) |
@@ -30,7 +31,7 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | See how the parts fit and what is trusted | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | Know what is not done | [`docs/GAPS.md`](docs/GAPS.md) |
 
-> **Status: proof of concept.** It runs on one machine with Docker. It is not production software. The actions it takes are simulated. See [what has been verified](#what-has-been-verified) and [`docs/GAPS.md`](docs/GAPS.md).
+> **Status: proof of concept.** It runs on one machine with Docker, and a Helm chart has run it on one Kubernetes test cluster. It is not production software. The actions it takes are simulated. See [what has been verified](#what-has-been-verified) and [`docs/GAPS.md`](docs/GAPS.md).
 >
 > Independent community project; not affiliated with or endorsed by NVIDIA.
 
@@ -57,7 +58,8 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | **Model quota** | Parallel model calls that exhaust a free-tier key within seconds | A pacing proxy that keeps all model traffic under the provider's per-minute quota and absorbs `429` refusals by waiting |
 | **Exposure** | Backend ports published without authentication; fixed host ports | Backend ports closed, everything on loopback, free ports picked automatically, read-only source access |
 | **Data to learn on** | A sample sales database | A generated marketing and employee-experience warehouse (about 24,000 rows) with the traps real warehouses have: join fan-out, double-counted revenue, forecast mixed with actuals, PII, derived statuses |
-| **Setup** | Manual `.env`, separate sample-data repo | Three commands on Windows |
+| **Setup** | Manual `.env`, separate sample-data repo | Three commands on Windows; the same in bash for Linux and macOS |
+| **Deployment** | A Helm chart for its own services; the MCP server is not in it | A companion chart beside upstream's: gateway, model gate, MCP server, bootstrap and agents, with TLS and network policies |
 
 ## Why it is called an accelerator
 
@@ -182,6 +184,23 @@ notepad .env
 Semantic compilation starts after step 4. On a free key it takes about 15 minutes, because the model gate paces every model call to stay inside the free quota. When **Settings → Semantic Compilation** in the UI reports it is ready, run `.\scripts\bootstrap.ps1` once more to register the certified KPIs. Re-running it at any time is safe.
 
 If PowerShell refuses to run the scripts, start it with `powershell -ExecutionPolicy Bypass` or run `Set-ExecutionPolicy -Scope Process Bypass` first.
+
+### On Linux or macOS
+
+`scripts/aoa` has every script's commands under one name, in bash 3.2 or later. It needs Docker with the compose plugin, and git:
+
+```bash
+scripts/aoa setup            # as setup.ps1
+scripts/aoa stack up         # as stack.ps1 up
+scripts/aoa bootstrap        # as bootstrap.ps1
+scripts/aoa help             # every command, with its PowerShell equivalent
+```
+
+It has been run against a Compose stack from Git Bash and with bash 3.2 on Linux, but a whole stack has not yet been built and run on a Linux or macOS host ([`docs/GAPS.md`](docs/GAPS.md), R11).
+
+### On Kubernetes
+
+A Helm chart in [`deploy/helm/aoa-accelerator`](deploy/helm/aoa-accelerator) installs beside NVIDIA's own chart, with TLS, network policies, Secrets you may supply yourself, and the agents as CronJobs. [`docs/KUBERNETES.md`](docs/KUBERNETES.md) is the guide, including what has been run on a cluster and what has not.
 
 ### With your own definitions and data
 
@@ -428,6 +447,8 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Question answering through the gateway | Verified | both workflow agents in `ontology` mode, each as its own non-admin identity. Marketing: both planted incidents found, findings identical to the certified SQL, one `AUTO_EXECUTE` and one `ESCALATE`. Onboarding: the four backlog rows identical to the certified SQL, and the generated SQL passed the evidence guards |
 | Auto Ontology's own screens on this data, and a chat question | Captured with a headless browser | glossary, term, graph, table and chat pages on 10 December 2026 ([`video-kit/shared/ui/`](video-kit/shared/ui/)). The chat answer took 86 seconds; its SQL carried the certified filters and its ROAS figures matched, but its budget column was zero on every row and it left out the one campaign over its cap |
 | MCP through the gateway with OAuth sign-in | Verified with a scripted client | [`tools/mcp_smoke.py`](tools/mcp_smoke.py): discovery, registration, PKCE, `tools/list`, `check_readiness` reports ready. Desktop clients not yet tried |
+| Kubernetes, beside upstream's published chart | Verified on one test cluster | single-node k3s with Kubernetes 1.37 and upstream's 1.3.0 release, a placeholder model key: both charts installed; bootstrap wrote its Secrets; both agents ran through the gateway with the same decisions as on Compose, repeats recognised across two gateway replicas; a changed policy in force on both 69 seconds after `k8s content`; network policies kept an agent pod to the gateway and the warehouse; TLS at the ingress and in the gateway pod; upstream's model calls arrived at the model gate. Compilation, questions and a real key not run there ([`docs/KUBERNETES.md`](docs/KUBERNETES.md)) |
+| The command line on Linux and macOS | Checked, not run end to end | `scripts/aoa`: `shellcheck` clean and run under bash 3.2 in CI; `setup` under bash 3.2 on Linux; Compose commands from Git Bash; the `k8s` commands from Linux, and `content`, `images`, `agent`, `approve` and `autonomy` from PowerShell 5.1 through `k8s.ps1` (`images` built the three images from both; pushing them has not been run). No whole stack built on a Linux or macOS host yet |
 
 Answers are produced by a model and are not deterministic. Before the conventions prompt existed, one run dropped the closed-won filter and overstated ROAS; another measured a different time window, and a full live run on 10 December 2026 did so again (an earlier ROAS of 2.26 where the certified figure is 4.05, in a run that took 5 minutes 41 seconds). The evidence guards exist because of the first; the second is an open item in [`docs/GAPS.md`](docs/GAPS.md).
 
@@ -440,7 +461,8 @@ auto-ontology-accelerator/
 ├── sources.yaml                     the warehouses bootstrap registers (here: the synthetic one)
 ├── upstream.lock                    upstream commit this was built and tested against
 ├── .env.example                     every setting, documented
-├── scripts/                         setup, stack, bootstrap, init_content, verify_* (packs, policies, workflows, ontology), run_agent, approve, autonomy, demo, site_screenshots (PowerShell)
+├── scripts/                         setup, stack, bootstrap, init_content, verify_* (packs, policies, workflows, ontology), run_agent, approve, autonomy, demo, k8s, site_screenshots (PowerShell); aoa, the same commands in bash
+├── deploy/helm/                     aoa-accelerator, the Helm chart; upstream-values.yaml for upstream's chart beside it
 ├── synthetic-data/                  warehouse generator (SQL) and the seed job
 ├── semantic-packs/                  certified KPI definitions with goldens and traps
 ├── policies/                        declared actions: limits, mode, approver roles, scenarios
@@ -449,7 +471,7 @@ auto-ontology-accelerator/
 ├── model-gate/                      pacing proxy between upstream and the model provider, and its tests
 ├── agents/                          shared agent loop and the two sample workflow agents
 ├── tools/                           pack, policy, workflow and ontology verifiers, approvals, autonomy report, bootstrap, site_tour_data, content-template/
-├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, PRODUCTION.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
+├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, PRODUCTION.md, KUBERNETES.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
 ├── video-kit/                       captures from real runs, two video scripts, and the tools that rendered them
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
@@ -475,6 +497,8 @@ auto-ontology-accelerator/
 | Delete everything, including data | `.\scripts\stack.ps1 destroy` |
 | Regenerate the README's website pictures (needs Edge or Chrome) | `.\scripts\site_screenshots.ps1` |
 | Move to a newer upstream | put the commit in `upstream.lock`, then `setup.ps1` and `stack.ps1 up` |
+| Any of the above on Linux or macOS | `scripts/aoa <command>` (`scripts/aoa help` lists them) |
+| On Kubernetes: content, images, bootstrap, an agent, approvals, the scorecard | `scripts/aoa k8s content` · `images` · `bootstrap` · `agent <workflow>` · `approve` · `autonomy` (Windows: `.\scripts\k8s.ps1`) |
 
 ## Troubleshooting
 

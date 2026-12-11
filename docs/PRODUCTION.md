@@ -2,7 +2,7 @@
 
 This repository ships with a worked example: a synthetic warehouse, two KPI packs, two policy files, two workflows and their agents. This page is for a platform or data team that wants to run the same accelerator on its own definitions and its own warehouse, and needs to know what is ready for that and what is not.
 
-The status has not changed: this is a proof of concept that runs on one machine with Docker Compose. What this page describes is implemented and has been run, unless a sentence says otherwise. The list of what is still needed before production is at the end, and in [GAPS.md](GAPS.md).
+The status has not changed: this is a proof of concept. It runs on one machine with Docker Compose, and on Kubernetes with a Helm chart ([KUBERNETES.md](KUBERNETES.md)). The sections below are written for Compose; on a cluster the content directory, warehouses and model provider work the same way, set through chart values instead of `.env`. What this page describes is implemented and has been run, unless a sentence says otherwise. The list of what is still needed before production is at the end, and in [GAPS.md](GAPS.md).
 
 ## The settings
 
@@ -157,9 +157,9 @@ A signed-in approver rules through the gateway's REST routes with their session 
 | Ledger and daily totals shared by more than one gateway | **Built:** `AOA_LEDGER_STORE=postgres` (section 4). Not yet the default here | R6 |
 | Call budgets and identity caches shared by more than one gateway | **To build:** each gateway's memory | R6 |
 | Per-person data access | **In upstream** for Databricks only; not run through the gateway | R2 |
-| Kubernetes deployment and TLS for the gateway and model gate | **To build:** Docker Compose on one machine, plain HTTP on loopback | R14 |
-| Helper scripts for Linux and macOS | **To build:** PowerShell only; the containers are platform-neutral | R11 |
-| Secrets in a vault | **In upstream** for connection credentials (HashiCorp Vault). Bootstrap reads secrets from `.env` | R14 |
+| Kubernetes deployment, with TLS | **Built:** a Helm chart beside upstream's, TLS at the ingress and in the gateway pod, NetworkPolicies ([KUBERNETES.md](KUBERNETES.md)). Run on one single-node test cluster with a placeholder model key; upstream's 1.3.0 release there, not the pinned commit. Compose is still plain HTTP on loopback | R14 |
+| Helper scripts for Linux and macOS | **Built:** `scripts/aoa`, bash 3.2 or later. Not yet run on a Mac, nor to build and run a whole Compose stack on Linux | R11 |
+| Secrets in a vault | **Built on Kubernetes:** the chart uses Secrets you supply (External Secrets, Vault; tested with one made by hand), and the bootstrap keeps tokens in Secrets. On Compose the bootstrap reads `.env`. Upstream supports HashiCorp Vault for its own connection credentials | R14 |
 | Real action connectors | **To build:** both sample actions write a line to a file | R9c |
 
 [ENTERPRISE_ADOPTION.md](ENTERPRISE_ADOPTION.md) puts these in the order an adoption would need them.

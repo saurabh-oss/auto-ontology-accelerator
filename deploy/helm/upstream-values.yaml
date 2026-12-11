@@ -1,0 +1,27 @@
+# Values for upstream's unmodified auto-ontology chart, when the accelerator's
+# chart (deploy/helm/aoa-accelerator) is installed beside it in the same
+# namespace. Pass it to upstream's install together with a file of your own
+# that sets appUrl and mcpPublicUrl (and nothing secret):
+#
+#   helm install auto-ontology https://helm.ngc.nvidia.com/nvidia/charts/auto-ontology-1.3.0.tgz \
+#     -f deploy/helm/upstream-values.yaml -f my-upstream.yaml
+#
+# Use NVIDIA's published chart 1.3.0, which matches the published 1.3.0 images.
+# The chart in upstream/auto-ontology at the commit in upstream.lock is newer
+# than that release (it waits for a database migration the 1.3.0 images do not
+# have), so it does not start with them. docs/KUBERNETES.md has the details.
+
+# The accelerator's chart writes upstream's Secret (<release>-secrets), with
+# every model endpoint pointed at the model gate. Upstream must not write its own.
+bundledSecret:
+  enabled: false
+
+# The web UI's public address, exactly as people type it (Better Auth checks it),
+# and the gateway's: OAuth tokens for MCP are bound to it, because clients reach
+# MCP through the gateway. Both must equal publicUrls in the accelerator's values.
+appUrl: http://localhost:3000
+mcpPublicUrl: http://localhost:8080
+
+# pgAdmin publishes a NodePort with a shared password; leave it off.
+pgadmin:
+  enabled: false

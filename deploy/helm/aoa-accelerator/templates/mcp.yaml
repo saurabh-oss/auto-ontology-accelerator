@@ -1,0 +1,63 @@
+{{- $c := dict "root" . "component" "mcp" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aoa.fullname" . }}-mcp
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3003
+      targetPort: http
+  selector:
+    {{- include "aoa.selector" $c | nindent 4 }}
+---
+# Upstream's read-only MCP server (its published image, unmodified). Reachable
+# only from the gateway (NetworkPolicy), never from outside the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aoa.fullname" . }}-mcp
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "aoa.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aoa.selector" $c | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "aoa.imagePullSecrets" . | nindent 6 }}
+      {{- include "aoa.podSecurity" (dict "uid" 1000) | nindent 6 }}
+      containers:
+        - name: mcp
+          image: {{ include "aoa.image" (dict "image" .Values.upstream.mcp.image "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3003
+          env:
+            - {name: AUTO_ONTOLOGY_API_URL, value: {{ .Values.upstream.frontendUrl | quote }}}
+            # OAuth tokens are bound to the gateway's public address, which MCP clients use.
+            - {name: AUTO_ONTOLOGY_MCP_PUBLIC_URL, value: {{ .Values.publicUrls.gateway | quote }}}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: http}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          {{- include "aoa.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            {{- toYaml .Values.upstream.mcp.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}

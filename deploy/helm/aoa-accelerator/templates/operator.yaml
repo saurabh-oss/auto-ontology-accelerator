@@ -1,0 +1,76 @@
+{{- $tls := .Values.gateway.tls.secretName }}
+{{- $c := dict "root" . "component" "operator" }}
+# The operator's toolbox, never scheduled: scripts/aoa k8s approve|autonomy makes a
+# Job from it and puts the command in place of __AOA_ARGS__. It holds the
+# approvers' tokens (to rule through the gateway, as tools/approve.py does under
+# Compose) and the ledger's read access (for the scorecard). Agents never run here.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "aoa.fullname" . }}-operator
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Allow
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            {{- include "aoa.selector" $c | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          {{- include "aoa.imagePullSecrets" . | nindent 10 }}
+          {{- include "aoa.podSecurity" (dict "uid" 10003) | nindent 10 }}
+          containers:
+            - name: operator
+              image: {{ include "aoa.image" (dict "image" .Values.images.tools "root" .) }}
+              imagePullPolicy: {{ .Values.imagePullPolicy }}
+              command: [python]
+              args: ["__AOA_ARGS__"]
+              env:
+                - {name: AOA_GATEWAY_URL, value: {{ printf "%s://%s-gateway:%d" (ternary "https" "http" (not (empty $tls))) (include "aoa.fullname" .) (int .Values.gateway.service.port) | quote }}}
+                - {name: AOA_CONTENT, value: /content}
+                - {name: AOA_LEDGER_STORE, value: postgres}
+                - {name: AOA_LEDGER_HOST, value: {{ .Values.upstream.postgresHost | quote }}}
+                - {name: AOA_LEDGER_PORT, value: {{ .Values.upstream.postgresPort | quote }}}
+                - {name: AOA_LEDGER_DATABASE, value: {{ .Values.gateway.ledger.database | quote }}}
+                - {name: AOA_LEDGER_USER, value: {{ .Values.gateway.ledger.user | quote }}}
+                - name: AOA_LEDGER_PASSWORD
+                  valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" . }}, key: AOA_LEDGER_PASSWORD}}
+                {{- if $tls }}
+                - {name: SSL_CERT_FILE, value: /tls/ca.crt}
+                {{- end }}
+              {{- include "aoa.containerSecurity" . | nindent 14 }}
+              volumeMounts:
+                {{- include "aoa.contentMounts" (dict "parts" (list "workflows" "policies" "semantic-packs")) | nindent 16 }}
+                - {name: var, mountPath: /work/var}
+                - {name: tokens, mountPath: /work/var/secrets, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+                {{- if $tls }}
+                - {name: tls, mountPath: /tls, readOnly: true}
+                {{- end }}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 512Mi}
+          volumes:
+            {{- include "aoa.contentVolumes" (dict "root" . "parts" (list "workflows" "policies" "semantic-packs")) | nindent 12 }}
+            - {name: var, emptyDir: {}}
+            # Written by the bootstrap Job.
+            - name: tokens
+              secret:
+                secretName: {{ include "aoa.tokensSecret" . }}
+                optional: true
+            - {name: tmp, emptyDir: {}}
+            {{- if $tls }}
+            - name: tls
+              secret:
+                secretName: {{ $tls }}
+                items:
+                  - {key: ca.crt, path: ca.crt}
+            {{- end }}

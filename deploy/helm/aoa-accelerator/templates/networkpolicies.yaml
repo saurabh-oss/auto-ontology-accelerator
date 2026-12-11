@@ -1,0 +1,143 @@
+{{- if .Values.networkPolicies.enabled }}
+{{- $up := .Values.upstream.release }}
+{{- $me := .Release.Name }}
+# Upstream's backend and ingestion trust the x-auto-ontology-user-id header and
+# have no authentication of their own (compose leaves their ports unpublished).
+# Only upstream's own frontend, backend and ingestion may reach them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aoa.fullname" . }}-upstream-backend
+  labels:
+    {{- include "aoa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: auto-ontology
+      app.kubernetes.io/instance: {{ $up }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [backend, ingestion]}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: auto-ontology
+              app.kubernetes.io/instance: {{ $up }}
+            matchExpressions:
+              - {key: app.kubernetes.io/component, operator: In, values: [frontend, backend, ingestion]}
+---
+# Upstream's Postgres: upstream's own pods, and this chart's gateway (ledger,
+# `verify` lookups), setup Jobs, agents (the warehouse's read-only role) and the
+# operator's Jobs (the ledger, for the scorecard).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aoa.fullname" . }}-upstream-postgres
+  labels:
+    {{- include "aoa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aoa.upstreamSelector" (dict "root" . "component" "postgres") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: auto-ontology
+              app.kubernetes.io/instance: {{ $up }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: aoa-accelerator
+              app.kubernetes.io/instance: {{ $me }}
+            matchExpressions:
+              - {key: app.kubernetes.io/component, operator: In, values: [gateway, ledger-init, demo-seed, agent, operator]}
+      ports:
+        - {port: 5432, protocol: TCP}
+---
+# The MCP server: only the gateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aoa.fullname" . }}-mcp
+  labels:
+    {{- include "aoa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aoa.selector" (dict "root" . "component" "mcp") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "aoa.selector" (dict "root" . "component" "gateway") | nindent 14 }}
+      ports:
+        - {port: 3003, protocol: TCP}
+---
+# The model gate: only upstream's backend and ingestion, which make model calls.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aoa.fullname" . }}-model-gate
+  labels:
+    {{- include "aoa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aoa.selector" (dict "root" . "component" "model-gate") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: auto-ontology
+              app.kubernetes.io/instance: {{ $up }}
+            matchExpressions:
+              - {key: app.kubernetes.io/component, operator: In, values: [backend, ingestion]}
+      ports:
+        - {port: 8090, protocol: TCP}
+---
+# Agents: nothing comes in; out only to the gateway, the warehouse and DNS. Not
+# upstream's backend (which trusts the identity header), not the model provider,
+# not the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aoa.fullname" . }}-agents
+  labels:
+    {{- include "aoa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aoa.selector" (dict "root" . "component" "agent") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aoa.selector" (dict "root" . "component" "gateway") | nindent 14 }}
+      ports:
+        - {port: 8080, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aoa.upstreamSelector" (dict "root" . "component" "postgres") | nindent 14 }}
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicies.dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicies.dns.podLabels | nindent 14 }}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- with .Values.networkPolicies.agentExtraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

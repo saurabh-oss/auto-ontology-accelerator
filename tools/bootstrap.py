@@ -78,7 +78,18 @@ def wait_for_app() -> None:
 
 
 def sign_in(c: httpx.Client, email: str, password: str) -> bool:
-    return c.post("/api/auth/sign-in/email", json={"email": email, "password": password}).status_code == 200
+    response = c.post("/api/auth/sign-in/email", json={"email": email, "password": password})
+    if response.status_code != 200:
+        return False
+    # With an https public address, Better Auth marks its session cookies Secure.
+    # This client reaches the web app over plain HTTP inside the network (a
+    # Kubernetes Service), where a cookie jar never sends a Secure cookie back,
+    # so the session is carried in an explicit Cookie header instead.
+    pairs = [h.split(";", 1)[0].strip() for h in response.headers.get_list("set-cookie")]
+    pairs = [p for p in pairs if "=" in p and p.split("=", 1)[1]]
+    if pairs:
+        c.headers["cookie"] = "; ".join(pairs)
+    return True
 
 
 def contract_identities() -> list[dict[str, Any]]:

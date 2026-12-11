@@ -1,0 +1,117 @@
+{{- if .Values.bootstrap.enabled }}
+{{- $c := dict "root" . "component" "bootstrap" }}
+{{- $name := printf "%s-bootstrap" (include "aoa.fullname" .) }}
+# The bootstrap's own account: it may create Secrets, and read and replace only
+# the three it keeps (tokens, agent credentials, registry). Nothing else runs
+# under it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - {{ include "aoa.tokensSecret" . }}
+      - {{ include "aoa.credentialsSecret" . }}
+      - {{ include "aoa.registrySecret" . }}
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Never runs by itself. Start it with  scripts/aoa k8s bootstrap  (or
+# kubectl create job --from=cronjob/{{ $name }} <name>). Safe to re-run: run it
+# again once compilation has finished, to register the KPI packs.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            {{- include "aoa.selector" $c | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ $name }}
+          automountServiceAccountToken: true
+          {{- include "aoa.imagePullSecrets" . | nindent 10 }}
+          {{- include "aoa.podSecurity" (dict "uid" 10003) | nindent 10 }}
+          containers:
+            - name: bootstrap
+              image: {{ include "aoa.image" (dict "image" .Values.images.tools "root" .) }}
+              imagePullPolicy: {{ .Values.imagePullPolicy }}
+              command: ["python", "tools/k8s_bootstrap.py"]
+              env:
+                - {name: AOA_API_URL, value: {{ .Values.upstream.frontendUrl | quote }}}
+                # Better Auth checks the Origin of a sign-in against the app's public address.
+                - {name: APP_URL, value: {{ .Values.publicUrls.app | quote }}}
+                - {name: AOA_CONTENT, value: /content}
+                - {name: AOA_K8S_TOKENS_SECRET, value: {{ include "aoa.tokensSecret" . }}}
+                - {name: AOA_K8S_CREDENTIALS_SECRET, value: {{ include "aoa.credentialsSecret" . }}}
+                - {name: AOA_K8S_REGISTRY_SECRET, value: {{ include "aoa.registrySecret" . }}}
+                - name: AUTO_ONTOLOGY_ADMIN_EMAIL
+                  valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: AUTO_ONTOLOGY_ADMIN_EMAIL}}
+                - name: AUTO_ONTOLOGY_ADMIN_PASSWORD
+                  valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: AUTO_ONTOLOGY_ADMIN_PASSWORD}}
+                - name: DEFAULT_MODELS_API_KEY
+                  valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: DEFAULT_MODELS_API_KEY}}
+                # What the worked example's sources.yaml refers to as ${NAME}. For your
+                # own sources, add a Secret with the names yours use (bootstrap.extraEnvFrom).
+                - {name: AOA_DW_DATABASE, value: {{ .Values.warehouse.database | quote }}}
+                - {name: AOA_DW_READER_USER, value: {{ .Values.warehouse.readerUser | quote }}}
+                - name: AOA_DW_READER_PASSWORD
+                  valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" . }}, key: AOA_DW_READER_PASSWORD}}
+              {{- with .Values.bootstrap.extraEnvFrom }}
+              envFrom:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              {{- include "aoa.containerSecurity" . | nindent 14 }}
+              volumeMounts:
+                {{- include "aoa.contentMounts" (dict "parts" (list "semantic-packs" "workflows" "policies" "sources")) | nindent 16 }}
+                - {name: var, mountPath: /work/var}
+                - {name: tmp, mountPath: /tmp}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 512Mi}
+          volumes:
+            {{- include "aoa.contentVolumes" (dict "root" . "parts" (list "semantic-packs" "workflows" "policies" "sources")) | nindent 12 }}
+            # Scratch: the tokens live in Secrets between runs.
+            - {name: var, emptyDir: {medium: Memory}}
+            - {name: tmp, emptyDir: {}}
+{{- end }}

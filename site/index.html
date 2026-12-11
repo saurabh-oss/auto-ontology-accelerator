@@ -360,7 +360,7 @@
         </div>
       </li>
     </ol>
-    <p class="aside reveal">"Accelerator" means the road is shorter, not that it is finished. This is a proof of concept on one machine with simulated actions. <a href="#status">What is still open</a> is listed as plainly as what works.</p>
+    <p class="aside reveal">"Accelerator" means the road is shorter, not that it is finished. This is a proof of concept, run on one machine and one test cluster, with simulated actions. <a href="#status">What is still open</a> is listed as plainly as what works.</p>
   </div>
 </section>
 
@@ -779,6 +779,7 @@
         <li><b>Bootstrap</b> connects the warehouse, creates a non-admin account for every agent and approver named in a workflow contract, and starts compilation. Run it again when compilation finishes to register the KPIs.</li>
       </ol>
       <p class="muted">Four things work before you have a key: <code>verify_packs.ps1</code>, <code>verify_policies.ps1</code>, <code>verify_workflows.ps1</code> and <code>run_agent.ps1 -Evidence certified-sql</code>.</p>
+      <p class="muted">On Linux or macOS the same commands are <code>scripts/aoa setup</code>, <code>stack up</code> and <code>bootstrap</code>. On a cluster, a <a href="https://github.com/saurabh-oss/auto-ontology-accelerator/blob/main/docs/KUBERNETES.md">Helm chart</a> installs beside NVIDIA's.</p>
     </header>
     <div class="reveal">
       <div class="code">
@@ -835,6 +836,7 @@ notepad .env
           <li>Two gateways sharing one decision ledger in Postgres, which they can only add to</li>
           <li>Definitions checked on data that moves: goldens on a frozen copy, the live warehouse, and the SQL Auto Ontology holds</li>
           <li>Both <a href="#usecases">use cases on this page</a> run from start to finish, and their output shown as captured</li>
+          <li>Deployed on a Kubernetes test cluster beside NVIDIA's chart: TLS, network policies, two gateway replicas, the same decisions as on one machine</li>
         </ul>
       </div>
       <div class="status-col reveal">
@@ -849,6 +851,7 @@ notepad .env
           <li>Actions are simulated. Approvers use a command line; signing in is accepted, but there is no approval screen</li>
           <li>A repeat is recognised per agent, by comparing ids as text</li>
           <li>The autonomy record holds a handful of sample proposals, not weeks of real ones</li>
+          <li>Kubernetes run on one single-node test cluster without a real model key; the bash scripts not yet run on a Mac</li>
         </ul>
       </div>
     </div>

@@ -1,0 +1,49 @@
+{{- if .Values.ingress.enabled }}
+{{- $i := .Values.ingress }}
+# Two hosts, each with its own TLS certificate: the web UI (upstream's frontend,
+# where people also sign in for MCP) and the gateway. A gateway serving HTTPS
+# itself (gateway.tls) needs the controller told to speak HTTPS to it, with a
+# controller-specific annotation.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "aoa.fullname" . }}
+  labels:
+    {{- include "aoa.labels" . | nindent 4 }}
+  {{- with $i.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $i.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    {{- if $i.app.host }}
+    - hosts: [{{ $i.app.host | quote }}]
+      secretName: {{ required "ingress.app.tlsSecretName is required: the UI is served over TLS" $i.app.tlsSecretName }}
+    {{- end }}
+    - hosts: [{{ required "ingress.gateway.host is required" $i.gateway.host | quote }}]
+      secretName: {{ required "ingress.gateway.tlsSecretName is required: the gateway is served over TLS" $i.gateway.tlsSecretName }}
+  rules:
+    {{- if $i.app.host }}
+    - host: {{ $i.app.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port: {number: 3000}
+    {{- end }}
+    - host: {{ $i.gateway.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "aoa.fullname" . }}-gateway
+                port: {number: {{ .Values.gateway.service.port }}}
+{{- end }}

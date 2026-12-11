@@ -1,0 +1,16 @@
+apiVersion: v2
+name: aoa-accelerator
+description: >-
+  The decision layer for agents on NVIDIA Auto Ontology: guardrail gateway, model
+  gate, decision ledger, bootstrap and workflow agents. Installed beside the
+  unmodified upstream auto-ontology chart, in the same namespace.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [auto-ontology, agents, policy, guardrails]
+home: https://github.com/saurabh-oss/auto-ontology-accelerator
+sources:
+  - https://github.com/saurabh-oss/auto-ontology-accelerator
+annotations:
+  # The upstream chart version this one was tested beside.
+  aoa/upstream-chart: auto-ontology 1.3.0

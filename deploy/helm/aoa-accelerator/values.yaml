@@ -1,0 +1,223 @@
+# Auto Ontology Accelerator - values
+#
+# Installed beside upstream's unmodified auto-ontology chart, in the same
+# namespace. docs/KUBERNETES.md is the guide; upstream-values.yaml (next to this
+# chart) is what upstream's release needs. In short:
+#
+#   helm install aoa deploy/helm/aoa-accelerator -f my-secrets.yaml -f my-values.yaml
+#   helm install auto-ontology https://helm.ngc.nvidia.com/nvidia/charts/auto-ontology-1.3.0.tgz \
+#     -f deploy/helm/upstream-values.yaml -f my-upstream.yaml
+#
+# Secrets belong in a separate values file that stays out of git (or in Secrets
+# you create yourself: see existingSecret below).
+
+# ---------------------------------------------------------------------------
+# Upstream: the auto-ontology release this one sits beside
+# ---------------------------------------------------------------------------
+upstream:
+  # Name of upstream's Helm release. Its pods are found by this name, and its
+  # Secret is <release>-secrets.
+  release: auto-ontology
+  # Upstream's fixed Service names and ports (its chart does not let them vary).
+  frontendUrl: http://frontend:3000
+  postgresHost: postgres
+  postgresPort: 5432
+
+  # Render upstream's Secret (<release>-secrets) here, so every model call it
+  # makes goes through the model gate: upstream's own values can route only the
+  # default and embedding endpoints, not reranking or the timeouts the gate
+  # needs. Install upstream with bundledSecret.enabled=false (upstream-values.yaml
+  # does). With create: false, provide <release>-secrets yourself (External
+  # Secrets, Vault) with the keys templates/secrets.yaml writes; any model
+  # endpoint it does not point at the gate goes straight to the provider, unpaced.
+  secret:
+    create: true
+    adminEmail: ""            # required: upstream's bootstrap administrator
+    adminPassword: ""         # required
+    postgresUser: auto_ontology
+    postgresPassword: ""      # required
+    postgresDatabase: auto_ontology
+    modelsApiKey: ""          # your provider's key; the model gate forwards it
+    defaultModel: nvidia/nemotron-3.5-lightning-30b-a3b
+    embedModel: nvidia/nemotron-3.5-embed-1b
+    rerankModel: nvidia/nemotron-3.5-rerank-8b
+    # Empty: generated on first install and kept across upgrades.
+    authSecret: ""
+    # A call may wait behind the gate's pacing; upstream's 120 s default would give up.
+    llmInvokeTimeoutSeconds: 360
+    piiMaxWorkers: 3
+    semanticMaxInflight: 4
+
+  # Upstream's MCP server. Upstream publishes the image but its chart does not
+  # deploy it; the gateway is the only way in.
+  mcp:
+    image:
+      repository: nvcr.io/nvidia/auto-ontology-mcp
+      tag: "1.3.0"
+      digest: sha256:c0b46acbf957d1210341a3984ca7941f5a7b292aee8fefd16c6305cc34f9fdf0
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {memory: 512Mi}
+
+# ---------------------------------------------------------------------------
+# Public addresses. Each must equal what people type, and what upstream is
+# told (appUrl, mcpPublicUrl in upstream-values.yaml).
+# ---------------------------------------------------------------------------
+publicUrls:
+  app: http://localhost:3000        # the web UI (upstream's frontend)
+  gateway: http://localhost:8080    # this chart's gateway; MCP clients and agents connect here
+
+# ---------------------------------------------------------------------------
+# This chart's own secrets
+# ---------------------------------------------------------------------------
+secrets:
+  # A Secret you created (or that External Secrets / Vault keeps) with the keys
+  # AOA_LEDGER_PASSWORD and AOA_DW_READER_PASSWORD. Empty: this chart makes
+  # <fullname>-secrets, generating any value left empty below and keeping it
+  # across upgrades.
+  existingSecret: ""
+  ledgerPassword: ""
+  warehouseReaderPassword: ""
+
+# ---------------------------------------------------------------------------
+# Images. The accelerator's three images are not published: build them and push
+# them to a registry your cluster can pull from (scripts/aoa k8s images, or
+# scripts/k8s.ps1 images). Tag empty: the chart's appVersion.
+# ---------------------------------------------------------------------------
+imagePullSecrets: []
+imagePullPolicy: IfNotPresent
+images:
+  gateway: {repository: aoa-gateway, tag: "", digest: ""}
+  modelGate: {repository: aoa-model-gate, tag: "", digest: ""}
+  tools: {repository: aoa-tools, tag: "", digest: ""}
+  # psql, for the ledger setup and the demo warehouse (the same image upstream's Postgres runs).
+  postgres:
+    repository: pgvector/pgvector
+    tag: pg17
+    digest: sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+
+# ---------------------------------------------------------------------------
+# Model gate: paces every model call upstream makes
+# ---------------------------------------------------------------------------
+modelGate:
+  upstream: https://integrate.api.nvidia.com
+  upstreamRetrieval: https://ai.api.nvidia.com
+  requestsPerMinute: 35        # 0 turns pacing off (paid or self-hosted endpoints)
+  burst: 3
+  maxRetryWaitSeconds: 240
+  minMaxTokens: 2048
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# ---------------------------------------------------------------------------
+# Gateway: identity, budgets, policy, decision ledger, audit
+# ---------------------------------------------------------------------------
+gateway:
+  # More than one replica shares the Postgres ledger. Call budgets are kept per
+  # replica (docs/GAPS.md R6), so each caller gets each budget once per replica.
+  replicas: 2
+  service:
+    type: ClusterIP
+    port: 8080
+    # For an ingress controller that reads them from the Service, e.g. Traefik's
+    # traefik.ingress.kubernetes.io/service.serverstransport (docs/KUBERNETES.md).
+    annotations: {}
+  # Serve HTTPS from the pod itself: name a kubernetes.io/tls Secret. Use it when
+  # traffic must stay encrypted past the ingress, or with a LoadBalancer Service
+  # and no ingress. Probes switch to HTTPS. Agents and the operator's Jobs trust
+  # the Secret's ca.crt (cert-manager writes one); an ingress in front must be
+  # told to speak HTTPS to the gateway and to trust that CA.
+  tls:
+    secretName: ""
+  blockedIdentities: ""
+  allowedTools: ""
+  redactPii: true
+  budgetWindowSeconds: 3600
+  maxToolCallsPerWindow: 120
+  maxQuestionsPerWindow: 25
+  maxProposalsPerWindow: 60
+  ledger:
+    database: aoa_ledger
+    user: aoa_ledger
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+
+# The warehouse the gateway's `verify` lookups and certified-SQL agents read,
+# with a read-only role. PostgreSQL only (docs/GAPS.md R13).
+warehouse:
+  host: postgres
+  port: 5432
+  database: enterprise_dw
+  readerUser: aoa_reader
+
+# ---------------------------------------------------------------------------
+# Content: packs, policies, workflows, agent modules and sources.yaml, from
+# ConfigMaps named <prefix>-<part>. Create or refresh them from a content
+# directory with:  scripts/aoa k8s content   (or scripts\k8s.ps1 content)
+# ---------------------------------------------------------------------------
+content:
+  configMapPrefix: aoa-content
+
+# The synthetic warehouse of the worked example, generated in upstream's Postgres
+# by a Job after every install and upgrade. Off for your own warehouses.
+demoData:
+  enabled: true
+  historyDays: 180
+
+# ---------------------------------------------------------------------------
+# Bootstrap: accounts, API tokens, registry, sources, KPI packs. A CronJob that
+# never runs by itself; start it with  scripts/aoa k8s bootstrap  (it is safe to
+# re-run). Its tokens and the registry are kept in Secrets.
+# ---------------------------------------------------------------------------
+bootstrap:
+  enabled: true
+  # Secrets whose keys your sources.yaml refers to as ${NAME}, e.g.
+  #   - secretRef: {name: warehouse-credentials}
+  extraEnvFrom: []
+
+# ---------------------------------------------------------------------------
+# Workflow agents. One CronJob each; suspended ones run only when started with
+# scripts/aoa k8s agent <workflow>. Each holds only its own token.
+# ---------------------------------------------------------------------------
+agents:
+  - workflow: marketing_budget_guard
+    evidence: certified-sql     # or ontology (asks Auto Ontology; needs a compiled ontology)
+    schedule: "0 6 * * *"
+    suspend: true
+  - workflow: onboarding_unblocker
+    evidence: certified-sql
+    schedule: "30 6 * * *"
+    suspend: true
+
+# ---------------------------------------------------------------------------
+# Ingress with TLS. Two hosts: the web UI (upstream's frontend, also where people
+# sign in) and the gateway.
+# ---------------------------------------------------------------------------
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  app:
+    host: ""                 # e.g. aoa.example.com
+    tlsSecretName: ""
+  gateway:
+    host: ""                 # e.g. gateway.aoa.example.com
+    tlsSecretName: ""
+
+# ---------------------------------------------------------------------------
+# NetworkPolicies, the cluster version of the compose overlay's isolation:
+#   upstream's backend and ingestion (which trust the identity header) accept
+#   only upstream's own pods; the MCP server accepts only the gateway; the model
+#   gate only upstream's backend and ingestion; agents reach only the gateway,
+#   the warehouse and DNS. Needs a network plugin that enforces NetworkPolicy.
+# ---------------------------------------------------------------------------
+networkPolicies:
+  enabled: true
+  # Where DNS answers (for the agents' egress rule).
+  dns:
+    namespace: kube-system
+    podLabels: {k8s-app: kube-dns}
+  # More egress for agents, e.g. a warehouse outside the cluster for certified-sql mode.
+  agentExtraEgress: []

@@ -1,0 +1,90 @@
+{{- $tls := .Values.gateway.tls.secretName }}
+{{- range .Values.agents }}
+{{- $c := dict "root" $ "component" "agent" }}
+---
+# The agent behind workflows/{{ .workflow }}.yaml. Each run first carries out what a
+# person has approved since the last one, then diagnoses and proposes. It holds
+# only its own token, and reaches only the gateway and the warehouse
+# (NetworkPolicy). Start one by hand with  scripts/aoa k8s agent {{ .workflow }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "aoa.fullname" $ }}-agent-{{ .workflow | replace "_" "-" }}
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+    aoa/workflow: {{ .workflow | replace "_" "-" | quote }}
+spec:
+  schedule: {{ .schedule | quote }}
+  suspend: {{ .suspend }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            {{- include "aoa.selector" $c | nindent 12 }}
+            aoa/workflow: {{ .workflow | replace "_" "-" | quote }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          {{- include "aoa.imagePullSecrets" $ | nindent 10 }}
+          {{- include "aoa.podSecurity" (dict "uid" 10003) | nindent 10 }}
+          containers:
+            - name: agent
+              image: {{ include "aoa.image" (dict "image" $.Values.images.tools "root" $) }}
+              imagePullPolicy: {{ $.Values.imagePullPolicy }}
+              command:
+                - sh
+                - -c
+                - >-
+                  python agents/run.py {{ .workflow }} --resume &&
+                  python agents/run.py {{ .workflow }} --evidence {{ .evidence | default "certified-sql" }}
+              env:
+                - {name: AOA_GATEWAY_URL, value: {{ printf "%s://%s-gateway:%d" (ternary "https" "http" (not (empty $tls))) (include "aoa.fullname" $) (int $.Values.gateway.service.port) | quote }}}
+                - {name: AOA_AGENT_CREDENTIALS, value: /run/aoa/credentials.json}
+                - {name: AOA_CONTENT, value: /content}
+                - {name: PGHOST, value: {{ $.Values.warehouse.host | quote }}}
+                - {name: PGPORT, value: {{ $.Values.warehouse.port | quote }}}
+                - {name: AOA_DW_DATABASE, value: {{ $.Values.warehouse.database | quote }}}
+                - {name: AOA_DW_READER_USER, value: {{ $.Values.warehouse.readerUser | quote }}}
+                - name: AOA_DW_READER_PASSWORD
+                  valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" $ }}, key: AOA_DW_READER_PASSWORD}}
+                {{- if $tls }}
+                # Trust the gateway's certificate (cert-manager puts its CA in ca.crt).
+                - {name: SSL_CERT_FILE, value: /tls/ca.crt}
+                {{- end }}
+              {{- include "aoa.containerSecurity" $ | nindent 14 }}
+              volumeMounts:
+                {{- include "aoa.contentMounts" (dict "parts" (list "agents" "workflows" "semantic-packs")) | nindent 16 }}
+                - {name: credentials, mountPath: /run/aoa, readOnly: true}
+                # Stand-in for the systems it acts on (executed_actions.jsonl).
+                - {name: var, mountPath: /work/var}
+                - {name: tmp, mountPath: /tmp}
+                {{- if $tls }}
+                - {name: tls, mountPath: /tls, readOnly: true}
+                {{- end }}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 512Mi}
+          volumes:
+            {{- include "aoa.contentVolumes" (dict "root" $ "parts" (list "agents" "workflows" "semantic-packs")) | nindent 12 }}
+            # Only this workflow's own token, written by the bootstrap.
+            - name: credentials
+              secret:
+                secretName: {{ include "aoa.credentialsSecret" $ }}
+                items:
+                  - {key: {{ printf "%s.json" .workflow | quote }}, path: credentials.json}
+            - {name: var, emptyDir: {}}
+            - {name: tmp, emptyDir: {}}
+            {{- if $tls }}
+            - name: tls
+              secret:
+                secretName: {{ $tls }}
+                items:
+                  - {key: ca.crt, path: ca.crt}
+            {{- end }}
+{{- end }}

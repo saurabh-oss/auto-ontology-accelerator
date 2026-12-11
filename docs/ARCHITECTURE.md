@@ -198,7 +198,7 @@ The warehouse is generated to make the wrong queries tempting: spend and convers
 
 ## Part 2: Taking the pattern to an enterprise stack
 
-Nothing in this part is implemented or tested here. It is the intended direction, written so the local build can be walked into a design conversation.
+Nothing in this part is implemented or tested here, except where a row says "built". It is the intended direction, written so the local build can be walked into a design conversation.
 
 ### Principle: one owner per concern
 
@@ -222,6 +222,7 @@ The risk to design against is two semantic layers that each define "ROAS". The r
 | In-memory call budgets | Shared store; ideally real cost signals from the model gateway and the warehouse |
 | Approvals from the command line | The organization's approval tool, calling the gateway's `/decisions` routes as the signed-in approver |
 | Decision ledger in a file | The Postgres ledger (built: `AOA_LEDGER_STORE=postgres`), on a managed database with backups |
+| Docker Compose on one machine, plain HTTP | Kubernetes, with TLS and NetworkPolicies in place of Compose's networks (built and run on a test cluster: [KUBERNETES.md](KUBERNETES.md)) |
 | Simulated action | Action tools wrapping the system of record's own API |
 
 ### Analytics versus actions

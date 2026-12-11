@@ -1,0 +1,128 @@
+{{- /*
+One-shot setup, run again on every install and upgrade (both scripts are
+idempotent). Each runs the same script as the compose stack, on the Postgres
+image (psql), copied out of this project's own images by an init container.
+Named per release revision, so an upgrade starts a fresh Job.
+*/ -}}
+{{- $c := dict "root" . "component" "ledger-init" }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "aoa.fullname" . }}-ledger-init-{{ .Release.Revision }}
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "aoa.selector" $c | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      {{- include "aoa.imagePullSecrets" . | nindent 6 }}
+      {{- include "aoa.podSecurity" (dict "uid" 999) | nindent 6 }}
+      initContainers:
+        - name: copy-scripts
+          image: {{ include "aoa.image" (dict "image" .Values.images.gateway "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["sh", "-c", "cp /app/sql/* /scripts/"]
+          {{- include "aoa.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+        {{- include "aoa.waitForPostgres" . | nindent 8 }}
+      containers:
+        # Creates the ledger's database, its two tables and the gateway's account,
+        # which may only read and insert. Uses the server's admin account, which
+        # the gateway never gets.
+        - name: ledger-init
+          image: {{ include "aoa.image" (dict "image" .Values.images.postgres "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["bash", "/scripts/ledger_init.sh"]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PGHOST, value: {{ .Values.upstream.postgresHost | quote }}}
+            - {name: PGPORT, value: {{ .Values.upstream.postgresPort | quote }}}
+            - name: PGUSER
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: POSTGRES_USER}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: POSTGRES_PASSWORD}}
+            # "postgres" tells the script the ledger lives on the server it was given.
+            - {name: AOA_LEDGER_HOST, value: postgres}
+            - {name: AOA_LEDGER_DATABASE, value: {{ .Values.gateway.ledger.database | quote }}}
+            - {name: AOA_LEDGER_USER, value: {{ .Values.gateway.ledger.user | quote }}}
+            - name: AOA_LEDGER_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" . }}, key: AOA_LEDGER_PASSWORD}}
+          {{- include "aoa.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+      volumes:
+        - {name: scripts, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+{{- if .Values.demoData.enabled }}
+{{- $d := dict "root" . "component" "demo-seed" }}
+---
+# The worked example's synthetic warehouse, in upstream's Postgres, with its
+# SELECT-only reader role. Kept when it is current; regenerated when its dates
+# have gone stale (synthetic-data/seed.sh).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "aoa.fullname" . }}-demo-seed-{{ .Release.Revision }}
+  labels:
+    {{- include "aoa.componentLabels" $d | nindent 4 }}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "aoa.selector" $d | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      {{- include "aoa.imagePullSecrets" . | nindent 6 }}
+      {{- include "aoa.podSecurity" (dict "uid" 999) | nindent 6 }}
+      initContainers:
+        - name: copy-scripts
+          image: {{ include "aoa.image" (dict "image" .Values.images.tools "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["sh", "-c", "cp /work/synthetic-data/* /seed/"]
+          {{- include "aoa.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - {name: seed, mountPath: /seed}
+        {{- include "aoa.waitForPostgres" . | nindent 8 }}
+      containers:
+        - name: seed
+          image: {{ include "aoa.image" (dict "image" .Values.images.postgres "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["bash", "/seed/seed.sh"]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PGHOST, value: {{ .Values.upstream.postgresHost | quote }}}
+            - {name: PGPORT, value: {{ .Values.upstream.postgresPort | quote }}}
+            - name: PGUSER
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: POSTGRES_USER}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: POSTGRES_PASSWORD}}
+            - {name: AOA_DW_DATABASE, value: {{ .Values.warehouse.database | quote }}}
+            - {name: AOA_DW_READER_USER, value: {{ .Values.warehouse.readerUser | quote }}}
+            - name: AOA_DW_READER_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" . }}, key: AOA_DW_READER_PASSWORD}}
+            - {name: AOA_DW_HISTORY_DAYS, value: {{ .Values.demoData.historyDays | quote }}}
+          {{- include "aoa.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - {name: seed, mountPath: /seed, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+      volumes:
+        - {name: seed, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+{{- end }}

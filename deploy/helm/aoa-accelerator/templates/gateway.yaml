@@ -1,0 +1,168 @@
+{{- $c := dict "root" . "component" "gateway" }}
+{{- $tls := .Values.gateway.tls.secretName }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aoa.fullname" . }}-gateway
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+  {{- with .Values.gateway.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.gateway.service.type }}
+  ports:
+    - name: {{ ternary "https" "http" (not (empty $tls)) }}
+      port: {{ .Values.gateway.service.port }}
+      targetPort: gateway
+  selector:
+    {{- include "aoa.selector" $c | nindent 4 }}
+---
+# The guardrail gateway: the only way in for people's MCP clients, agents and
+# approvers. Identity, budgets, policy, decision ledger (Postgres, shared by every
+# replica) and audit (to stdout, one JSON line per decision).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aoa.fullname" . }}-gateway
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "aoa.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aoa.selector" $c | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "aoa.imagePullSecrets" . | nindent 6 }}
+      {{- include "aoa.podSecurity" (dict "uid" 10001) | nindent 6 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "aoa.selector" $c | nindent 20 }}
+      initContainers:
+        # The ledger's tables are made by the setup Job; wait for them rather than crash.
+        - name: wait-for-ledger
+          image: {{ include "aoa.image" (dict "image" .Values.images.postgres "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - >-
+              until psql -h {{ .Values.upstream.postgresHost }} -p {{ .Values.upstream.postgresPort }}
+              -U {{ .Values.gateway.ledger.user }} -d {{ .Values.gateway.ledger.database }}
+              -tAc 'SELECT count(*) FROM decision_events' >/dev/null 2>&1;
+              do echo waiting for the decision ledger; sleep 3; done
+          env:
+            - {name: HOME, value: /tmp}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" . }}, key: AOA_LEDGER_PASSWORD}}
+          {{- include "aoa.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+      containers:
+        - name: gateway
+          image: {{ include "aoa.image" (dict "image" .Values.images.gateway "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: gateway
+              containerPort: 8080
+          env:
+            - {name: UPSTREAM_MCP_URL, value: {{ printf "http://%s-mcp:3003" (include "aoa.fullname" .) | quote }}}
+            - {name: UPSTREAM_API_URL, value: {{ .Values.upstream.frontendUrl | quote }}}
+            - {name: PUBLIC_APP_URL, value: {{ .Values.publicUrls.app | quote }}}
+            - {name: PUBLIC_GATEWAY_URL, value: {{ .Values.publicUrls.gateway | quote }}}
+            - {name: ENFORCE_USER_IDENTITY_HEADER, value: "true"}
+            - {name: AOA_BLOCKED_IDENTITIES, value: {{ .Values.gateway.blockedIdentities | quote }}}
+            - name: AOA_ADMIN_EMAIL
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.upstreamSecret" . }}, key: AUTO_ONTOLOGY_ADMIN_EMAIL}}
+            - {name: AOA_BUDGET_WINDOW_SECONDS, value: {{ .Values.gateway.budgetWindowSeconds | quote }}}
+            - {name: AOA_MAX_TOOL_CALLS_PER_WINDOW, value: {{ .Values.gateway.maxToolCallsPerWindow | quote }}}
+            - {name: AOA_MAX_QUESTIONS_PER_WINDOW, value: {{ .Values.gateway.maxQuestionsPerWindow | quote }}}
+            - {name: AOA_MAX_PROPOSALS_PER_WINDOW, value: {{ .Values.gateway.maxProposalsPerWindow | quote }}}
+            - {name: AOA_REDACT_PII, value: {{ .Values.gateway.redactPii | quote }}}
+            - {name: AOA_ALLOWED_TOOLS, value: {{ .Values.gateway.allowedTools | quote }}}
+            # Read-only warehouse access, for policy fields declared with `verify`.
+            - {name: AOA_DW_HOST, value: {{ .Values.warehouse.host | quote }}}
+            - {name: AOA_DW_PORT, value: {{ .Values.warehouse.port | quote }}}
+            - {name: AOA_DW_DATABASE, value: {{ .Values.warehouse.database | quote }}}
+            - {name: AOA_DW_READER_USER, value: {{ .Values.warehouse.readerUser | quote }}}
+            - name: AOA_DW_READER_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" . }}, key: AOA_DW_READER_PASSWORD}}
+            - {name: AOA_POLICY_DIR, value: /content/policies}
+            - {name: AOA_PACKS_DIR, value: /content/semantic-packs}
+            # Audit lines go to stdout only (the cluster's log collection keeps them).
+            - {name: AOA_AUDIT_LOG, value: ""}
+            # The ledger is always the shared, append-only Postgres store here.
+            - {name: AOA_LEDGER_STORE, value: postgres}
+            - {name: AOA_LEDGER_HOST, value: {{ .Values.upstream.postgresHost | quote }}}
+            - {name: AOA_LEDGER_PORT, value: {{ .Values.upstream.postgresPort | quote }}}
+            - {name: AOA_LEDGER_DATABASE, value: {{ .Values.gateway.ledger.database | quote }}}
+            - {name: AOA_LEDGER_USER, value: {{ .Values.gateway.ledger.user | quote }}}
+            - name: AOA_LEDGER_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "aoa.secretName" . }}, key: AOA_LEDGER_PASSWORD}}
+            # Written by the bootstrap Job; fingerprints and roles, never a token.
+            - {name: AOA_AGENT_REGISTRY, value: /var/lib/aoa/agent-registry.json}
+            - {name: AOA_SIGN_IN_ROLES, value: /var/lib/aoa/people.json}
+            {{- if $tls }}
+            - {name: UVICORN_SSL_CERTFILE, value: /tls/tls.crt}
+            - {name: UVICORN_SSL_KEYFILE, value: /tls/tls.key}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /health, port: gateway, scheme: {{ ternary "HTTPS" "HTTP" (not (empty $tls)) }}}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: gateway, scheme: {{ ternary "HTTPS" "HTTP" (not (empty $tls)) }}}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          {{- include "aoa.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            {{- include "aoa.contentMounts" (dict "parts" (list "policies" "semantic-packs")) | nindent 12 }}
+            - {name: registry, mountPath: /var/lib/aoa, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- if $tls }}
+            - {name: tls, mountPath: /tls, readOnly: true}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+      volumes:
+        {{- include "aoa.contentVolumes" (dict "root" . "parts" (list "policies" "semantic-packs")) | nindent 8 }}
+        # Absent until the first bootstrap; the gateway then admits no agent and no approver.
+        - name: registry
+          secret:
+            secretName: {{ include "aoa.registrySecret" . }}
+            optional: true
+        - name: tmp
+          emptyDir: {}
+        {{- if $tls }}
+        - name: tls
+          secret:
+            secretName: {{ $tls }}
+        {{- end }}
+{{- if gt (int .Values.gateway.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "aoa.fullname" . }}-gateway
+  labels:
+    {{- include "aoa.componentLabels" $c | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "aoa.selector" $c | nindent 6 }}
+{{- end }}

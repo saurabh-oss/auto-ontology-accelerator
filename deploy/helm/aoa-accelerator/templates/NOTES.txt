@@ -1,0 +1,22 @@
+Auto Ontology Accelerator {{ .Chart.AppVersion }} is installed as {{ include "aoa.fullname" . }},
+beside upstream's release "{{ .Values.upstream.release }}".
+
+1. Load your content (packs, policies, workflows, agents, sources.yaml) into ConfigMaps:
+     scripts/aoa k8s content          (Windows: .\scripts\k8s.ps1 content)
+   The gateway and agents wait for them.
+
+2. Once upstream is running, create the accounts, tokens and registry:
+     scripts/aoa k8s bootstrap        (Windows: .\scripts\k8s.ps1 bootstrap)
+   Run it again after semantic compilation finishes, to register the KPI packs.
+
+3. Run an agent:
+     scripts/aoa k8s agent {{ with .Values.agents }}{{ (first .).workflow }}{{ else }}<workflow>{{ end }}
+   (no agents are scheduled until you set agents[].suspend=false)
+
+Add --namespace {{ .Release.Namespace }}{{ if ne .Release.Name "aoa" }} --release {{ .Release.Name }}{{ end }} to these commands when they are not kubectl's defaults.
+
+The gateway:   {{ .Values.publicUrls.gateway }}   (in the cluster: {{ include "aoa.fullname" . }}-gateway:{{ .Values.gateway.service.port }})
+The web UI:    {{ .Values.publicUrls.app }}
+Upstream must be told the same two addresses (appUrl, mcpPublicUrl), and run with
+bundledSecret.enabled=false{{ if not .Values.upstream.secret.create }} unless it keeps its own Secret (upstream.secret.create is false here){{ end }}.
+docs/KUBERNETES.md is the guide.

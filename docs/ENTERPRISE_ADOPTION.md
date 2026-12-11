@@ -160,14 +160,14 @@ Until now everything is read-only. This phase lets an agent propose a change in 
 
 | Need | State |
 | --- | --- |
-| Kubernetes deployment of Auto Ontology | **In upstream:** a Helm chart and published images |
-| Kubernetes deployment of the gateway and model gate | **To build** (R14): both have Dockerfiles; this repository deploys with Docker Compose only |
+| Kubernetes deployment of Auto Ontology | **In upstream:** a Helm chart and published images (1.3.0) |
+| Kubernetes deployment of the gateway, model gate, MCP server, bootstrap and agents | **Verified here** on one single-node test cluster: a Helm chart beside upstream's, with TLS at the ingress and in the gateway pod, NetworkPolicies, two gateway replicas on a shared ledger. Not run with a real model key or on several nodes; the accelerator's images must be built and pushed by you. See [KUBERNETES.md](KUBERNETES.md) (R14) |
 | Your definitions kept apart from this code | **Verified here:** packs, policies, workflows, agents and `sources.yaml` are read from `AOA_CONTENT_DIR`, and the synthetic warehouse is optional (`AOA_DEMO_DATA=false`). See [PRODUCTION.md](PRODUCTION.md) |
-| Secrets | **In upstream:** HashiCorp Vault for connection credentials. Without it, credentials are stored unencrypted in Auto Ontology's Postgres |
+| Secrets | **In upstream:** HashiCorp Vault for connection credentials. Without it, credentials are stored unencrypted in Auto Ontology's Postgres. **Verified here** on Kubernetes: the chart uses Secrets you supply instead of generating them (tested with a Secret created by hand, which is what External Secrets or a Vault operator would create; neither operator has been run), and the bootstrap keeps tokens in Secrets |
 | Tracing and metrics | **To build** (R10). The gateway writes structured audit lines only |
 | Cost budgets | **To build** (R5). Budgets count calls, not tokens or warehouse spend |
-| End-to-end tests in CI | **To build** (R12). CI runs unit tests and the pack check; nothing starts the full stack |
-| Scripts for Linux and macOS | **To build** (R11). Helper scripts are PowerShell; the containers are platform-neutral |
+| End-to-end tests in CI | **To build** (R12). CI runs unit tests, the contract checks, and lint and schema checks of the command line and the chart; nothing starts the full stack |
+| Scripts for Linux and macOS | **Verified here** in part (R11): `scripts/aoa` in bash, checked under bash 3.2 and run against Compose and Kubernetes; not yet run on a Mac or to build a whole Compose stack on Linux |
 | The model gate | Optional outside the free tier. Keep it if you want one place that sees and paces every model call; otherwise point upstream at your endpoint directly |
 
 ## Other platforms
@@ -205,13 +205,13 @@ Ordered by when the plan above needs it.
 | 7 | Shared store for call budgets (daily totals and the ledger are shared, **verified here**) | Phase 2 | R6 |
 | 8 | Redaction driven by PII tags, beyond e-mail addresses | Phase 2 | R7 |
 | 9 | Approval tool connected to the gateway's decision ledger (signed-in approvers are accepted, **verified here** in tests); identity-provider groups as approver roles; real action connectors | Phase 3 | R9, R9c |
-| 10 | Kubernetes manifests, tracing, cost budgets, integration tests | Phase 4 | R5, R10, R12 |
+| 10 | Tracing, cost budgets, integration tests; the Kubernetes chart run on a production-like cluster with a real model key (it is **verified here** on a test cluster) | Phase 4 | R5, R10, R12, R14 |
 
 Contributions for any of these are welcome. See [GAPS.md](GAPS.md) for the detail behind each R-number.
 
 ## Risks to settle before starting
 
-- **This is a proof of concept.** It has run on one machine. Treat the plan above as a route, not a guarantee.
+- **This is a proof of concept.** It has run on one machine, and on one single-node test cluster. Treat the plan above as a route, not a guarantee.
 - **Data reaches the model endpoint.** Column names and sampled values during compilation, and question text and query results during answering. Choose the endpoint first.
 - **Answers are generated and vary between runs.** The same question has occasionally returned no SQL, and a reworded time window is not caught by the guards (R1). Keep a human in the loop for anything that matters until your own measurements say otherwise.
 - **Upstream moves quickly.** This project pins one commit and never edits upstream's code. Budget time to move the pin and re-run the checks.
