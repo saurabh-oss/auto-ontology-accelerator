@@ -112,7 +112,7 @@ Rules the gateway enforces on the ledger:
 - Only an identity holding one of the action's `approver_roles` may rule on an escalation. A policy file is rejected if a role appears in both `allowed_roles` and `approver_roles`.
 - Nobody may approve their own proposal.
 - A decision can be ruled on once. Only the proposer may report its outcome, and only for a decision that was auto-executed or approved.
-- The same action on the same target is decided once. While the first proposal waits for a human, or is approved and not yet carried out, proposing it again returns the first decision and adds nothing to the approver's queue. For a declared number of hours after it was carried out or rejected, proposing it again is refused. A proposal that was denied, or whose execution failed, does not count.
+- The same action on the same target is decided once. While the first proposal waits for a human, or is approved and not yet carried out, proposing it again returns the first decision and adds nothing to the approver's queue. For a declared number of hours after it was carried out or rejected, proposing it again is refused. A proposal that was denied does not count. One whose execution was reported failed may be proposed again, but the retry goes to a human: only the agent says it failed.
 - A caller sees its own proposals and the ones it may approve. Nothing else.
 
 In this repository the approver is a person at a command line (`scripts\approve.ps1`), and "carry out" writes a line to a file. Both are stand-ins. See [what to replace](#what-to-replace-for-real-use).
@@ -164,14 +164,14 @@ onboarding_queue_escalation:
 | `allowed_roles` | Gateway roles that may propose the action. Anyone else gets `DENY`. |
 | `approver_roles` | Gateway roles that may rule on an escalation. Must not overlap `allowed_roles`. |
 | `mode` | `enforce`, or `shadow`: decide as usual, send everything to a human, and record what would have run. |
-| `fields` | The shape of a proposal: `string`, `number` or `boolean`, with optional `min`, `max`, `min_exclusive`, `optional`, and for a string `max_length` (default 4,000). A missing or malformed field is `DENY`, and so is a field the action does not declare. Strings may not carry control or invisible characters. `evidence_sql` is not declared here: every proposal may carry it. |
+| `fields` | The shape of a proposal: `string`, `number` or `boolean`, with optional `min`, `max`, `min_exclusive`, `optional`, and for a string `max_length` (default 4,000). A number or string may carry `verify: {sql, tolerance_pct}`: the gateway reads the true value from the warehouse (the SQL names the proposal's other fields as `%(field)s`) and escalates a proposal it does not confirm. A missing or malformed field is `DENY`, and so is a field the action does not declare. A boolean that a limit tests and the proposal leaves out escalates; it is never taken as `false`. Strings may not carry control or invisible characters. `evidence_sql` is not declared here: every proposal may carry it. |
 | `deny_if` | Combinations that are never valid. `differ: [a, b]` requires two fields to differ. `not_above: [a, b]` refuses `a` greater than `b`. |
 | `auto_execute` | Limits inside which the agent may act alone. Each tests one `field`, or `ratio_pct: [a, b]` (a as a percentage of b), against `max`, `min` or `equals`. Outside any limit the proposal is `ESCALATE`, with that limit's message. |
 | `daily_total`, `daily_count` | A cap on the sum of one field, or on the number of actions, that one agent may run unattended in a UTC day. |
 | `duplicate` | `same`: the fields that identify the target, so the gateway can tell that two proposals are the same action on the same thing. `within_hours`: how long after it was carried out or rejected a repeat is refused. Name ids and codes, not free text. Values are compared after Unicode normalisation and case folding. |
 | `evidence` | `required`: the proposal must carry `evidence_sql`. `certified`: that SQL must parse as read-only queries, and every query that reads a pack's guarded table must apply that guard's filters as `AND` conditions. `reads`: the tables (`schema.table`) the evidence must read, because the decision rests on them; required when `certified` is on. |
 | `example` | A proposal that must be auto-executed. |
-| `scenarios` | Changes to the example (`change`, `remove`, `role`) and the decision each must get (`expect`, and optionally a `reason` fragment). A scenario may propose more than once: `before` lists changes proposed first, `repeat` proposes the scenario itself several times, and `after_hours` makes the last proposal that much later. |
+| `scenarios` | Changes to the example (`change`, `remove`, `role`), what the warehouse holds for a verified field (`warehouse`; by default it agrees), and the decision each must get (`expect`, and optionally a `reason` fragment). A scenario may propose more than once: `before` lists changes proposed first, `repeat` proposes the scenario itself several times, and `after_hours` makes the last proposal that much later. |
 
 `scripts\verify_policies.ps1` runs every example and scenario through the gateway's own engine. It fails if an action has no escalated scenario, no denied scenario, no `duplicate` rule, or a limit that no scenario trips. A threshold nothing exercises is a threshold nobody has seen work.
 
@@ -268,7 +268,7 @@ Your agent does not have to use this runtime, or Python. The contract with the g
 | `GET /decisions?status=pending` | agent or approver | Own proposals, or those the caller may approve. Also `GET /decisions/{id}`. |
 | `POST /decisions/{id}/resolve` `{verdict, note}` | approver | `approve` or `reject` an escalation. |
 | `POST /decisions/{id}/outcome` `{status, detail}` | agent | Report `executed` or `failed`. |
-| `GET /policy` | anyone verified | The declared actions, their limits and the policy version. |
+| `GET /policy` | anyone verified | The actions the caller may propose (their fields) or approve (everything, limits included), and the policy version. Limits are not shown to proposers. |
 
 Every call goes through the same identity checks as a question: a verified credential and a matching declared identity.
 

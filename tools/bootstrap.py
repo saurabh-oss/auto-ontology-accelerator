@@ -91,8 +91,49 @@ def contract_identities() -> list[dict[str, str]]:
     return list(found.values())
 
 
+def write_private(path: Path, data: dict[str, Any]) -> None:
+    """Write a secret file readable by its owner only (where the filesystem honours modes)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = path.with_name(path.name + ".tmp")
+    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, indent=2))
+    os.chmod(staging, 0o600)
+    os.replace(staging, path)
+
+
+def find_user(admin: httpx.Client, email: str) -> dict[str, Any] | None:
+    found = check(admin.get("/api/auth/admin/list-users", params={
+        "searchField": "email", "searchValue": email, "searchOperator": "contains", "limit": 100,
+    }), f"looking up {email}")
+    return next((u for u in found.get("users") or [] if str(u.get("email", "")).lower() == email.lower()), None)
+
+
+def one_time_password(admin: httpx.Client, email: str, name: str) -> str:
+    """A fresh password for a non-admin account, creating the account if needed. Never stored:
+    it is used once, to mint an API token, and a later run sets another."""
+    password = secrets.token_urlsafe(24)
+    user = find_user(admin, email)
+    if user is None:
+        invite = check(admin.post("/api/invitations", json={"email": email, "name": name, "role": "viewer"}), f"inviting {email}")
+        token = invite["url"].rstrip("/").split("/")[-1].split("?")[0].split("=")[-1]
+        check(admin.post(f"/api/invitations/{token}/accept", json={"password": password}), "accepting the invitation")
+        say(f"created viewer account {email}")
+        return password
+    if user.get("role") != "viewer":
+        raise SystemExit(f"bootstrap: {email} is not a viewer account (role {user.get('role')!r}); it may not act as an agent or approver")
+    check(admin.post("/api/auth/admin/set-user-password", json={"userId": user["id"], "newPassword": password}),
+          f"setting a one-time password for {email}")
+    return password
+
+
 def ensure_identity(admin: httpx.Client, email: str, name: str) -> str:
-    """Return a live API token for a non-admin account, creating both if needed."""
+    """Return a live API token for a non-admin account, creating both if needed.
+
+    Only the token is kept (var/secrets/<local-part>.json, owner-only). When it
+    is missing or no longer works, the account gets a one-time password, which
+    is used to mint a new token and then forgotten.
+    """
     path = SECRETS_DIR / (email.split("@")[0] + ".json")
     legacy = SECRETS_DIR / "agent.json"   # where earlier versions kept the marketing agent's token
     saved: dict[str, Any] = {}
@@ -102,32 +143,37 @@ def ensure_identity(admin: httpx.Client, email: str, name: str) -> str:
             if loaded.get("email") == email:
                 saved = loaded
                 break
-    if saved.get("token"):
-        probe = httpx.get(API + "/api/semantic-compilation/status", headers={"x-api-key": saved["token"]}, timeout=30.0)
-        if probe.status_code == 200:
-            if not path.exists():
-                path.write_text(json.dumps(saved, indent=2), encoding="utf-8")
-            say(f"account {email} and its API token already exist")
-            return saved["token"]
+    token = str(saved.get("token") or "")
+    live = bool(token) and httpx.get(
+        API + "/api/semantic-compilation/status", headers={"x-api-key": token}, timeout=30.0,
+    ).status_code == 200
+    if live:
+        say(f"account {email} and its API token already exist")
+    else:
+        with client() as user:
+            if not sign_in(user, email, one_time_password(admin, email, name)):
+                raise SystemExit(f"bootstrap: could not sign in as {email} with its one-time password")
+            token = check(user.post("/api/api-tokens", json={"name": "aoa-" + email.split("@")[0]}),
+                          f"minting an API token for {email}")["token"]
+        say(f"minted an API token for {email} (stored in var/secrets/{path.name}, git-ignored)")
+    # Rewritten every run: drops a password earlier versions stored, and tightens the mode.
+    write_private(path, {"email": email, "token": token})
+    retire_legacy(legacy, email, token)
+    return token
 
-    password = saved.get("password") or secrets.token_urlsafe(18)
-    with client() as user:
-        if not sign_in(user, email, password):
-            invite = check(
-                admin.post("/api/invitations", json={"email": email, "name": name, "role": "viewer"}),
-                f"inviting {email}",
-            )
-            token = invite["url"].rstrip("/").split("/")[-1].split("?")[0].split("=")[-1]
-            check(admin.post(f"/api/invitations/{token}/accept", json={"password": password}), "accepting the invitation")
-            if not sign_in(user, email, password):
-                raise SystemExit(f"bootstrap: created the account {email} but could not sign in as it")
-            say(f"created viewer account {email}")
-        minted = check(user.post("/api/api-tokens", json={"name": "aoa-" + email.split("@")[0]}), f"minting an API token for {email}")
 
-    SECRETS_DIR.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"email": email, "password": password, "token": minted["token"]}, indent=2), encoding="utf-8")
-    say(f"minted an API token for {email} (stored in var/secrets/{path.name}, git-ignored)")
-    return minted["token"]
+def retire_legacy(legacy: Path, email: str, token: str) -> None:
+    """Remove the old single-agent file once it is only a copy of a current one."""
+    if not legacy.exists():
+        return
+    old = json.loads(legacy.read_text(encoding="utf-8"))
+    if old.get("email") != email:
+        return
+    if old.get("token") == token:
+        legacy.unlink()
+        say(f"removed var/secrets/{legacy.name}, an old copy of {email}'s token")
+    else:
+        say(f"warning: var/secrets/{legacy.name} holds another token for {email}; revoke it in the app and delete the file")
 
 
 def register_with_gateway(admin: httpx.Client) -> None:
@@ -138,9 +184,8 @@ def register_with_gateway(admin: httpx.Client) -> None:
         token = ensure_identity(admin, person["identity"], person["name"])
         entries[hashlib.sha256(token.encode("utf-8")).hexdigest()] = {"identity": person["identity"], "role": person["role"]}
         if person["kind"] == "agent":
-            mounted = CREDENTIALS_DIR / (person["identity"].split("@")[0] + ".json")
-            mounted.write_text(json.dumps({"email": person["identity"], "token": token}, indent=2), encoding="utf-8")
-            os.chmod(mounted, 0o600)
+            write_private(CREDENTIALS_DIR / (person["identity"].split("@")[0] + ".json"),
+                          {"email": person["identity"], "token": token})
     REGISTRY.parent.mkdir(parents=True, exist_ok=True)
     REGISTRY.write_text(json.dumps(entries, indent=2), encoding="utf-8")
     for entry in entries.values():

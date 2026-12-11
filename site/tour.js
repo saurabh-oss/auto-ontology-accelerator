@@ -225,7 +225,7 @@
         { title: "The owner writes the limits", hot: ["policy", "gw"],
           text: "People Operations decides what the agent may do alone. Up to five overdue tasks is a slip. A ticket naming an employee always goes to a person. Three tickets a day, one per system. A new action starts in shadow mode.",
           stage: [{ code: "policy", mark: [/mode: shadow/, /max: 5/, /equals: false/, /max: 3/, /same: \[system\]/] }],
-          notice: plain("<b>3 actions, 42 checks.</b> Every limit in the file has a scenario that trips it, or the build fails.") },
+          notice: plain("<b>3 actions, 45 checks.</b> Every limit in the file has a scenario that trips it, or the build fails.") },
         { title: "The agent proposes. The gateway decides.", hot: ["agent", "gw", "ask", "gwao", "ao"],
           text: "Four backlogs found, four tickets proposed, each with the SQL behind it. One is over the limit of five. The other three are inside every limit and wait for a person anyway, because the action is in shadow mode.",
           stage: [{ run: "run" }],

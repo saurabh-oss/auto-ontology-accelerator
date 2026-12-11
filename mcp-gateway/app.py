@@ -33,6 +33,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from guardrails import (
     IDENTITY_HEADER,
@@ -47,7 +48,8 @@ from guardrails import (
     redact,
 )
 from ledger import DecisionLedger, LedgerError
-from policy import ESCALATE, EVIDENCE_FIELD, PolicyEngine
+from policy import ESCALATE, EVIDENCE_FIELD, Lookup, PolicyEngine
+from warehouse import WarehouseLookup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("aoa.gateway")
@@ -83,12 +85,18 @@ _DROP_REQUEST = {
 _DROP_PREFIXES = ("x-agent-", "x-aoa-", "x-forwarded-")
 
 
+_FROM_ENV: Any = object()
+
+
 def create_app(
     settings: Settings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    lookup: Lookup | None = _FROM_ENV,
 ) -> FastAPI:
-    """Build the gateway. ``transport`` is a seam for tests."""
+    """Build the gateway. ``transport`` and ``lookup`` (the warehouse, for verified
+    policy fields; read from AOA_DW_* settings by default) are seams for tests."""
     cfg = settings or Settings.from_env()
+    warehouse = WarehouseLookup.from_env() if lookup is _FROM_ENV else lookup
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -105,7 +113,7 @@ def create_app(
         app.state.budget = BudgetLedger(cfg.budget_window_s, cfg.max_tool_calls, cfg.max_questions)
         # Proposals are metered apart from tool calls: each one is written to the ledger.
         app.state.proposals = BudgetLedger(cfg.budget_window_s, cfg.max_proposals, cfg.max_proposals)
-        app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir)
+        app.state.policy = PolicyEngine(cfg.policy_dir, cfg.packs_dir, warehouse)
         app.state.audit = AuditLog(cfg.audit_log)
         app.state.ledger = DecisionLedger(cfg.decision_ledger)
         logger.info(
@@ -345,11 +353,24 @@ def create_app(
 
     @app.get("/policy")
     async def policy_describe(request: Request) -> Response:
+        """The actions a caller has a part in. Limits are shown to those who rule on
+        exceptions, not to those who propose: an agent that knows a threshold is
+        the one tempted to stay just under it."""
         try:
-            await app.state.identity.resolve(request.headers)
+            caller = await app.state.identity.resolve(request.headers)
         except GuardrailError as err:
             return refuse(request, err, "/policy")
-        return JSONResponse(app.state.policy.describe())
+        described = app.state.policy.describe()
+        shown: dict[str, Any] = {}
+        for name, spec in described["actions"].items():
+            if app.state.policy.may_approve(caller.role, name):
+                shown[name] = spec
+            elif caller.role in [str(r) for r in spec.get("allowed_roles") or []]:
+                shown[name] = {k: spec[k] for k in ("description", "fields", "mode", "escalate_to") if k in spec}
+        return JSONResponse({
+            "policy_version": described["policy_version"], "actions": shown,
+            "problems": {k: v for k, v in described["problems"].items() if k in shown},
+        })
 
     @app.post("/policy/evaluate")
     async def policy_evaluate(request: Request) -> Response:
@@ -388,8 +409,9 @@ def create_app(
             declared = set((app.state.policy.action(action) or {}).get("fields") or {}) | {EVIDENCE_FIELD}
             kept = {k: v for k, v in params.items() if k in declared}
             keys = app.state.ledger.keys(kept)
-            decision = app.state.policy.evaluate(
-                caller.identity, caller.role, action, params, earlier=earlier, keys=keys,
+            # In a worker thread: a verified field means a warehouse query.
+            decision = await run_in_threadpool(
+                app.state.policy.evaluate, caller.identity, caller.role, action, params, earlier=earlier, keys=keys,
             )
             # Recorded so an approver can see what was proposed; evidence SQL may
             # quote literals, so it goes through the same redaction as responses.

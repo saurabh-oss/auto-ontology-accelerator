@@ -21,7 +21,7 @@ The stack must already be built, bootstrapped and compiled ([Quickstart](../READ
 .\scripts\stack.ps1 up          # start everything; prints the web UI and gateway addresses
 .\scripts\demo.ps1 status       # gateway healthy, credentials present
 .\scripts\verify_packs.ps1      # 13 KPIs and 6 traps
-.\scripts\verify_policies.ps1   # 3 actions, 42 checks
+.\scripts\verify_policies.ps1   # 3 actions, 45 checks
 .\scripts\verify_workflows.ps1  # 2 contracts, 6 rehearsal steps
 ```
 

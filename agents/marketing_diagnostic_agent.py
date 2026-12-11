@@ -107,6 +107,8 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
             # A fixed rule, not a model's self-assessment: a collapse to under a
             # quarter of the prior ROAS over 14 full days is treated as unambiguous.
             "confidence_score": 0.98 if prior > 0 and recent < 0.25 * prior else 0.90,
+            # A shift between campaigns builds no audience; the policy asks, and silence is not "no".
+            "touches_pii_segment": False,
             "rationale": (f"{source['cmpgn_id']} ROAS fell from {prior:.2f} to {recent:.2f} over the trailing 14 days "
                           f"while daily spend rose by ${excess_per_day:,.0f}; {target['cmpgn_id']} has the highest "
                           f"ROAS ({number(target['true_roas']):.2f})."),
@@ -127,6 +129,7 @@ def build_proposals(ev: dict[str, Evidence]) -> list[tuple[str, dict[str, Any]]]
             "shift_amount_usd": round(overage, 2),
             "source_budget_usd": number(donor["bdgt_cap_usd"]),
             "confidence_score": 0.99,
+            "touches_pii_segment": False,
             "rationale": (f"{over['cmpgn_id']} is at {number(row['budget_utilization_pct']):.1f}% of its budget cap "
                           f"(${overage:,.0f} over). Covering the overage from {donor['cmpgn_id']}, the lowest-ROAS "
                           f"active campaign ({number(donor['true_roas']):.2f})."),

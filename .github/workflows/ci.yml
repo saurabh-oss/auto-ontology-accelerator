@@ -13,13 +13,16 @@ on:
 permissions:
   contents: read
 
+# Third-party code is pinned: actions by commit, images by digest, Python packages
+# by hash (requirements.txt files compiled from requirements.in).
+
 jobs:
   gateway:
     name: Gateway guardrail tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install -r mcp-gateway/requirements-dev.txt
@@ -30,8 +33,8 @@ jobs:
     name: Model gate tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install -r model-gate/requirements-dev.txt
@@ -45,10 +48,10 @@ jobs:
       PGPASSWORD: ci-only-postgres
       AOA_DW_READER_PASSWORD: ci-only-reader
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Start Postgres
         run: |
-          docker run -d --name pg -e POSTGRES_PASSWORD="$PGPASSWORD" -p 5432:5432 pgvector/pgvector:pg17
+          docker run -d --name pg -e POSTGRES_PASSWORD="$PGPASSWORD" -p 5432:5432 pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
           # The image starts a temporary server during init, so wait for the real one.
           for i in $(seq 1 60); do
             docker logs pg 2>&1 | grep -q "PostgreSQL init process complete" && docker exec pg pg_isready -U postgres -q && break
@@ -58,8 +61,8 @@ jobs:
         run: |
           docker run --rm --network container:pg \
             -e PGHOST=127.0.0.1 -e PGUSER=postgres -e PGPASSWORD -e AOA_DW_READER_PASSWORD \
-            -v "$PWD/synthetic-data:/seed:ro" --entrypoint bash pgvector/pgvector:pg17 /seed/seed.sh
-      - uses: actions/setup-python@v5
+            -v "$PWD/synthetic-data:/seed:ro" --entrypoint bash pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 /seed/seed.sh
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install -r tools/requirements.txt

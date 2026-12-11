@@ -89,6 +89,7 @@ actions:
       source_budget_usd: 100000
       confidence_score: 0.98
       rationale: ROAS collapsed
+      touches_pii_segment: false
       evidence_sql: >-
         SELECT cmpgn_id, SUM(attr_rev_usd) FROM mktg_gold.fct_crm_conv
         WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON' GROUP BY 1
@@ -97,6 +98,7 @@ actions:
       - {name: large share, change: {source_budget_usd: 20000}, expect: ESCALATE, reason: of the source budget}
       - {name: unsure, change: {confidence_score: 0.5}, expect: ESCALATE}
       - {name: pii, change: {touches_pii_segment: true}, expect: ESCALATE}
+      - {name: pii unanswered, remove: [touches_pii_segment], expect: ESCALATE, reason: was not supplied}
       - name: third of the day
         before: [{target_campaign: CMP-1002}, {target_campaign: CMP-1003}]
         expect: ESCALATE
@@ -207,9 +209,10 @@ def gateway(tmp_path: Path):
             audit_log=str(tmp_path / "audit.jsonl"), agent_registry=str(registry),
             decision_ledger=str(tmp_path / "decisions.jsonl"),
         )
+        lookup = overrides.pop("lookup", None)
         values.update(overrides)
         upstream = FakeUpstream()
-        client = TestClient(create_app(Settings(**values), httpx.MockTransport(upstream)))
+        client = TestClient(create_app(Settings(**values), httpx.MockTransport(upstream), lookup))
         client.__enter__()
         return client, upstream, tmp_path / "audit.jsonl"
 
@@ -439,6 +442,7 @@ def shift(**overrides) -> dict:
     params = dict(
         source_campaign="CMP-1005", target_campaign="CMP-1001", shift_amount_usd=3000.0,
         source_budget_usd=100000.0, confidence_score=0.98, rationale="ROAS collapsed", evidence_sql=CERTIFIED_EVIDENCE,
+        touches_pii_segment=False,
     )
     params.update(overrides)
     return {"action": "campaign_budget_shift", "params": params}
@@ -933,12 +937,109 @@ def test_a_rejected_proposal_cannot_be_asked_for_again_the_same_day(gateway):
     assert again["decision"] == "DENY" and "was rejected by ops.approver@example.com" in again["reasons"][0]
 
 
-def test_a_failed_action_may_be_proposed_again(gateway):
+def test_a_failed_action_may_be_retried_but_a_human_decides(gateway):
+    """Only the agent says it failed, so "failed" must not buy a second unattended run."""
     client, _, _ = gateway()
     first = propose(client)["decision_id"]
     client.post(f"/decisions/{first}/outcome", json={"status": "failed", "detail": "api down"}, headers=AGENT)
     retry = propose(client)
-    assert retry["decision"] == "AUTO_EXECUTE" and retry["repeat_of"] is None and retry["decision_id"] != first
+    assert retry["decision"] == "ESCALATE" and retry["decision_id"] != first and retry["repeat_of"] is None
+    assert any(r.startswith(f"Retry: decision {first[:8]}") and "was reported failed" in r for r in retry["reasons"])
+    # The retry is a request of its own, which an approver can allow.
+    approved = client.post(f"/decisions/{retry['decision_id']}/resolve", json={"verdict": "approve"}, headers=APPROVER)
+    assert approved.json()["executable"] is True
+
+
+def test_an_unanswered_restricted_data_flag_is_not_taken_as_no(gateway):
+    client, _, _ = gateway()
+    body = shift()
+    del body["params"]["touches_pii_segment"]
+    decision = client.post("/policy/evaluate", json=body, headers=AGENT).json()
+    assert decision["decision"] == "ESCALATE" and "touches_pii_segment was not supplied" in decision["reasons"][0]
+
+
+def test_an_action_defined_in_two_files_is_refused(gateway, tmp_path):
+    client, _, _ = gateway()
+    (tmp_path / "policies" / "zz-other.yaml").write_text(POLICY.replace("max: 5000", "max: 500000"), encoding="utf-8")
+    decision = propose(client)
+    assert decision["decision"] == "DENY" and "defined in both marketing.yaml and zz-other.yaml" in decision["reasons"][0]
+
+
+VERIFIED = POLICY.replace(
+    "      source_budget_usd: {type: number, min_exclusive: 0}",
+    "      source_budget_usd:\n        type: number\n        min_exclusive: 0\n        verify:\n"
+    "          sql: SELECT bdgt_cap_usd FROM mktg_gold.dim_cmpgn_mstr WHERE cmpgn_id = %(source_campaign)s\n"
+    "          tolerance_pct: 0.5",
+)
+
+
+@pytest.mark.parametrize(
+    "warehouse, decision, fragment",
+    [
+        ({"CMP-1005": 100000.0}, "AUTO_EXECUTE", None),
+        ({"CMP-1005": 100400.0}, "AUTO_EXECUTE", None),            # inside 0.5%
+        ({"CMP-1005": 20000.0}, "ESCALATE", "but the warehouse has 20000.0 for source_campaign CMP-1005"),
+        ({}, "ESCALATE", "The warehouse has no source_budget_usd for source_campaign CMP-1005"),
+        (None, "ESCALATE", "could not be checked against the warehouse (ConnectionError)"),
+    ],
+    ids=["agrees", "within tolerance", "inflated by the agent", "no such campaign", "warehouse down"],
+)
+def test_a_verified_field_is_read_from_the_warehouse(gateway, warehouse, decision, fragment):
+    asked: list[tuple] = []
+
+    def lookup(field, sql, args):
+        asked.append((field, args))
+        if warehouse is None:
+            raise ConnectionError("down")
+        return warehouse.get(args["source_campaign"])
+
+    client, _, _ = gateway(policy_text=VERIFIED, lookup=lookup)
+    result = propose(client)
+    assert result["decision"] == decision, result["reasons"]
+    assert asked == [("source_budget_usd", {"source_campaign": "CMP-1005"})]
+    if fragment:
+        assert any(fragment in r for r in result["reasons"]), result["reasons"]
+
+
+def test_a_verified_field_without_a_warehouse_goes_to_a_human(gateway):
+    client, _, _ = gateway(policy_text=VERIFIED)
+    result = propose(client)
+    assert result["decision"] == "ESCALATE" and "no warehouse connection" in result["reasons"][0]
+
+
+@pytest.mark.parametrize(
+    "verify, complaint",
+    [
+        ("sql: SELECT 1", "must name the proposal fields"),
+        ("sql: DELETE FROM t WHERE c = %(source_campaign)s", "one read-only query"),
+        ("sql: SELECT 1 WHERE %(rationale_x)s = 1", "not another declared required field"),
+        ("{sql: 'SELECT 1 WHERE %(source_campaign)s = 1', tolerance_pct: -1}", "tolerance_pct"),
+    ],
+)
+def test_a_malformed_verify_rule_denies(gateway, verify, complaint):
+    text = POLICY.replace("      rationale: {type: string}",
+                          "      rationale: {type: string}\n      region: {type: string, verify: " + (
+                              verify if verify.startswith("{") else "{" + verify.replace("sql: ", "sql: '") + "'}") + "}")
+    client, _, _ = gateway(policy_text=text)
+    decision = propose(client, region="NA")
+    assert decision["decision"] == "DENY" and complaint in decision["reasons"][0], decision["reasons"]
+
+
+def test_policy_limits_are_shown_only_to_those_who_rule_on_exceptions(gateway):
+    client, _, _ = gateway()
+    approver = client.get("/policy", headers=APPROVER).json()["actions"]["campaign_budget_shift"]
+    assert approver["auto_execute"][0]["max"] == 5000
+    agent = client.get("/policy", headers=AGENT).json()["actions"]["campaign_budget_shift"]
+    assert "fields" in agent and "auto_execute" not in agent and "daily_total" not in agent and "scenarios" not in agent
+    assert client.get("/policy", headers=ANA).json()["actions"] == {}
+
+
+def test_replay_keeps_what_the_warehouse_said(gateway, tmp_path):
+    client, _, _ = gateway(policy_text=VERIFIED, lookup=lambda f, s, a: 20000.0)
+    assert propose(client)["decision"] == "ESCALATE"
+    records = list(load(tmp_path / "decisions.jsonl").values())
+    again = replay(records, str(write_policy(tmp_path, VERIFIED, "same")))["campaign_budget_shift"]
+    assert again["unchanged"] == 1
 
 
 def test_a_repeat_stops_counting_once_its_window_has_passed(tmp_path):

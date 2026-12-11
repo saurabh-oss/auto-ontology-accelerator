@@ -37,7 +37,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from policy import AUTO_EXECUTE, DENY, EVIDENCE_FIELD, ESCALATE, Decision, PolicyEngine, epoch, fingerprint
+from policy import AGREES, AUTO_EXECUTE, DENY, EVIDENCE_FIELD, ESCALATE, Decision, PolicyEngine, epoch, fingerprint
 from policy import stamp as _stamp
 
 logger = logging.getLogger("aoa.gateway")
@@ -262,6 +262,14 @@ def scorecard(records: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _as_recorded(reasons: list[str]) -> Callable[[str, str, dict[str, Any]], Any]:
+    def lookup(field: str, sql: str, args: dict[str, Any]) -> Any:
+        doubted = any(r.startswith((f"{field} is ", f"{field} could not be checked", f"The warehouse has no {field} "))
+                      for r in reasons)
+        return None if doubted else AGREES
+    return lookup
+
+
 def replay(records: Iterable[dict[str, Any]], policy_dir: str, packs_dir: str | None = None) -> dict[str, dict[str, Any]]:
     """Re-decide every recorded proposal under the policy files in ``policy_dir``.
 
@@ -271,12 +279,17 @@ def replay(records: Iterable[dict[str, Any]], policy_dir: str, packs_dir: str | 
     the bounds, not the mode: what the candidate would have run unattended is
     treated as done when it was proposed, and what it would have sent to a human
     keeps the ruling that human actually gave.
+
+    The warehouse is not asked again: a verified field counts as confirmed
+    unless the original decision recorded that the warehouse disagreed or could
+    not be asked, in which case it still does.
     """
     engine = PolicyEngine(policy_dir, packs_dir)
     out: dict[str, dict[str, Any]] = {}
     history: list[dict[str, Any]] = []
     for record in sorted(records, key=lambda r: r["ts"]):
         was = record.get("would_have") or record["decision"]
+        engine._lookup = _as_recorded(record.get("reasons") or [])
         now = engine.evaluate(
             record["proposed_by"], record["role"], record["action"], record.get("params") or {}, epoch(record["ts"]),
             history, record.get("keys") or {},

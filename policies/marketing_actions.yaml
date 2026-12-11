@@ -46,10 +46,15 @@ actions:
       source_campaign: {type: string}
       target_campaign: {type: string}
       shift_amount_usd: {type: number, min_exclusive: 0}
-      source_budget_usd: {type: number, min_exclusive: 0}
+      source_budget_usd:                      # the agent reports it; the gateway reads the real cap
+        type: number
+        min_exclusive: 0
+        verify:
+          sql: SELECT bdgt_cap_usd FROM mktg_gold.dim_cmpgn_mstr WHERE cmpgn_id = %(source_campaign)s
+          tolerance_pct: 0.5
       confidence_score: {type: number, min: 0, max: 1}
       rationale: {type: string}
-      touches_pii_segment: {type: boolean, optional: true}
+      touches_pii_segment: {type: boolean, optional: true}   # unanswered is not "no": it goes to a human
     deny_if:
       - differ: [source_campaign, target_campaign]
         message: "source_campaign and target_campaign must differ."
@@ -87,6 +92,7 @@ actions:
       source_budget_usd: 180000
       confidence_score: 0.98
       rationale: ROAS collapsed while daily spend rose.
+      touches_pii_segment: false
       evidence_sql: >-
         SELECT s.cmpgn_id, SUM(s.spnd_amt_usd) AS spend, MAX(r.rev) AS rev FROM mktg_gold.fct_ad_spnd_dly s
         LEFT JOIN (SELECT cmpgn_id, SUM(attr_rev_usd) AS rev FROM mktg_gold.fct_crm_conv
@@ -110,6 +116,14 @@ actions:
         change: {touches_pii_segment: true}
         expect: ESCALATE
         reason: restricted PII
+      - name: a proposal that does not say whether it touches restricted PII goes to a human
+        remove: [touches_pii_segment]
+        expect: ESCALATE
+        reason: was not supplied
+      - name: a source budget the warehouse does not confirm goes to a human
+        warehouse: {source_budget_usd: 60000}
+        expect: ESCALATE
+        reason: but the warehouse has 60000
       - name: the fourth shift of the day crosses the daily total
         before: [{target_campaign: CMP-1016}, {target_campaign: CMP-1021}, {target_campaign: CMP-1033}]
         expect: ESCALATE

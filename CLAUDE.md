@@ -21,6 +21,8 @@ Its positioning is **the decision layer for enterprise agents**: an agent's acti
 - Answers are model-generated and paraphrase certified SQL. The `guards:` section of a pack is checked against evidence SQL by the policy engine; add a guard whenever a pack convention is a filter that must always apply.
 - `docker compose up --force-recreate <service>` also recreates its dependencies; add `--no-deps` to restart one service, or ingestion restarts and re-ingests.
 - Compose resolves every relative path in the overlay against `upstream/auto-ontology/`, the directory of the first `-f` file.
+- A policy field may declare `verify: {sql, tolerance_pct}`: the gateway reads the true value from the warehouse as the read-only role and escalates a proposal it does not confirm. Use it for any figure an agent reports that a limit depends on.
+- Our images run as unprivileged users (gateway 10001, model gate 10002, tools and agents 10003); `aoa-var-init` gives each `var/` directory to its writer. `var/secrets` and `var/credentials` hold tokens only, never passwords. Base images are pinned by digest, GitHub Actions by commit, Python packages by hash: edit a `requirements.in`, then recompile its `requirements.txt` (command below).
 - Agents run in the `aoa-agent` container (internal network: the gateway and Postgres only; no `.env`; read-only; only their own token from `var/credentials/`, mounted by `scripts/run_agent.ps1`). Never run agent code in `aoa-tools`, which holds every credential and is the operator's toolbox.
 - Agents share one loop, `agents/runtime.py`; a workflow's module only defines its questions, certified statements, findings and proposals. `agents/run.py <workflow>` dispatches by contract name.
 - `scripts/bootstrap.ps1` reads `workflows/*.yaml` and creates a non-admin (viewer) account for every agent and approver identity, saving each token to `var/secrets/<local-part>.json` and registering its fingerprint and role in `var/registry/agent-registry.json`.
@@ -42,6 +44,7 @@ Its positioning is **the decision layer for enterprise agents**: an agent's acti
 | Autonomy scorecard / replay a candidate policy | `.\scripts\autonomy.ps1` · `.\scripts\autonomy.ps1 replay <dir>` |
 | Prepare a demonstration (see `docs/DEMO.md`) | `.\scripts\demo.ps1 status` · `reset` · `candidate` · `spoof` · `drift` |
 | Regenerate the synthetic warehouse | `.\scripts\stack.ps1 reseed` |
+| Recompile pinned Python requirements after editing a `requirements.in` | `docker run --rm -v "${PWD}:/w" -w /w/mcp-gateway python:3.12-slim sh -c "pip install -q pip-tools && pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url -o requirements.txt requirements.in"` (likewise `requirements-dev.in`, and in `tools/`, `model-gate/`) |
 | Regenerate the website screenshots in the README | `.\scripts\site_screenshots.ps1` |
 | Regenerate the website's use-case playback from the captures | `docker run --rm -v "${PWD}:/w" -w /w python:3.12-slim python tools/site_tour_data.py` |
 

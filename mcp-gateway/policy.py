@@ -30,6 +30,11 @@ Two things make a policy safe to change:
              while recording what would have happened, so a new workflow can be
              observed before it is trusted
 
+A field may also be *verified*: ``verify.sql`` reads the true value from the
+warehouse (``%(field)s`` placeholders take the proposal's own fields), and a
+proposal whose figure disagrees goes to a human. The engine calls a ``lookup``
+it is given; without one a verified field cannot be checked, so it escalates.
+
 Thresholds live in ``policies/*.yaml`` so they are reviewed and versioned like
 code. Each decision carries the SHA-256 of the policy files that produced it.
 """
@@ -41,13 +46,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import sqlglot
 import yaml
@@ -67,6 +73,21 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SQL_DIALECT = os.environ.get("AOA_SQL_DIALECT", "postgres")
 # Evidence longer than this is not parsed; it goes to a human instead.
 MAX_EVIDENCE_CHARS = 100_000
+# ``verify.sql`` names the proposal fields it reads as %(field)s.
+_PLACEHOLDER = re.compile(r"%\((\w+)\)s")
+
+
+class _Agrees:
+    """What a lookup returns when it has no record to compare with and takes the proposal's figure."""
+
+    def __repr__(self) -> str:
+        return "AGREES"
+
+
+AGREES = _Agrees()
+# lookup(field, sql, args) -> the warehouse's value, None when it has none, or AGREES.
+Lookup = Callable[[str, str, dict[str, Any]], Any]
+
 # A declared string longer than this is refused, unless its field sets its own ``max_length``.
 MAX_STRING_CHARS = 4_000
 # Line breaks and tabs are text; every other control or format character (zero-width
@@ -350,6 +371,32 @@ def _field_ok(spec: dict[str, Any], value: Any) -> bool:
     return not (spec.get("max") is not None and number > spec["max"])
 
 
+def _verify_problems(action: str, fname: str, fspec: dict[str, Any], fields: dict[str, Any]) -> list[str]:
+    where = f"{action}: field '{fname}' verify"
+    verify = fspec["verify"]
+    if fspec.get("type") not in ("number", "string"):
+        return [f"{where}: only a number or a string can be verified."]
+    if not isinstance(verify, dict) or not isinstance(verify.get("sql"), str) or not verify["sql"].strip():
+        return [f"{where} needs 'sql' that reads the true value."]
+    out: list[str] = []
+    names = _PLACEHOLDER.findall(verify["sql"])
+    if not names:
+        out.append(f"{where}: 'sql' must name the proposal fields it reads, as %(field)s.")
+    for n in names:
+        if not isinstance(fields.get(n), dict) or fields[n].get("optional") or n == fname:
+            out.append(f"{where}: %({n})s is not another declared required field.")
+    try:
+        statements = [s for s in sqlglot.parse(_PLACEHOLDER.sub("NULL", verify["sql"]), read=SQL_DIALECT) if s]
+    except SqlglotError:
+        statements = []
+    if len(statements) != 1 or not isinstance(statements[0], exp.Query) or statements[0].find(*_WRITES):
+        out.append(f"{where}: 'sql' must be one read-only query.")
+    tolerance = verify.get("tolerance_pct", 0)
+    if _number(tolerance) is None or tolerance < 0:
+        out.append(f"{where}: 'tolerance_pct' must be a number of at least 0.")
+    return out
+
+
 def _bound_id(index: int, bound: dict[str, Any]) -> str:
     subject = bound.get("field") or "/".join(str(f) for f in bound.get("ratio_pct") or [])
     test = next((k for k in ("max", "min", "equals") if k in bound), "?")
@@ -375,6 +422,8 @@ def validate_action(name: str, spec: Any) -> list[str]:
             limit = fspec["max_length"]
             if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
                 out.append(f"{name}: field '{fname}' needs a positive whole 'max_length'.")
+        if isinstance(fspec, dict) and "verify" in fspec:
+            out.extend(_verify_problems(name, str(fname), fspec, fields))
     if EVIDENCE_FIELD in fields:
         out.append(f"{name}: '{EVIDENCE_FIELD}' is not a field; it is the evidence every proposal may carry.")
 
@@ -459,7 +508,7 @@ def validate_action(name: str, spec: Any) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Repeats: the same action on the same thing is decided once
 # --------------------------------------------------------------------------- #
-OPEN, CLOSED = "open", "closed"
+OPEN, CLOSED, FAILED = "open", "closed", "failed"
 
 
 def _key(value: Any) -> Any:
@@ -493,8 +542,10 @@ def _standing(record: dict[str, Any], at: float) -> tuple[str, float, str] | Non
     """How an earlier decision stood at time ``at``: (open or closed, since when, in words).
 
     Open means a human has not ruled yet, or has approved and the agent has not
-    carried it out. Closed means it ran or was rejected. None means it does not
-    count: it was denied, or it failed and may be tried again. Rulings and
+    carried it out. Closed means it ran or was rejected. Failed means the agent
+    reported that it did not happen: a retry is allowed, but a human decides it,
+    because only the agent says it failed. None means it does not count: it was
+    denied. Rulings and
     outcomes later than ``at`` are ignored, so a replay sees what was known then.
     """
     if record.get("decision") == DENY:
@@ -502,7 +553,7 @@ def _standing(record: dict[str, Any], at: float) -> tuple[str, float, str] | Non
     outcome = record.get("outcome") or {}
     if outcome and epoch(outcome["ts"]) <= at:
         if outcome.get("status") == "failed":
-            return None
+            return FAILED, epoch(outcome["ts"]), f"was reported failed at {outcome['ts']}"
         return CLOSED, epoch(outcome["ts"]), f"was carried out at {outcome['ts']}"
     if record.get("decision") == AUTO_EXECUTE:
         return CLOSED, epoch(record["ts"]), f"was authorised at {record['ts']}"
@@ -536,7 +587,7 @@ def find_repeat(
         if standing is None:
             continue
         state, since, words = standing
-        if state == CLOSED and at - since > window:
+        if state in (CLOSED, FAILED) and at - since > window:
             continue
         # The one whose standing changed most recently says the most about where things are.
         if found is None or since > found[3]:
@@ -555,9 +606,10 @@ def _say(bound: dict[str, Any], default: str, **values: Any) -> str:
 
 
 class PolicyEngine:
-    def __init__(self, policy_dir: str, packs_dir: str | None = None) -> None:
+    def __init__(self, policy_dir: str, packs_dir: str | None = None, lookup: Lookup | None = None) -> None:
         self._dir = Path(policy_dir)
         self._guards = EvidenceGuards(packs_dir)
+        self._lookup = lookup
         self._actions: dict[str, dict[str, Any]] = {}
         self._problems: dict[str, list[str]] = {}
         self._version = "none"
@@ -574,16 +626,22 @@ class PolicyEngine:
             return
         actions: dict[str, dict[str, Any]] = {}
         problems: dict[str, list[str]] = {}
+        defined_in: dict[str, str] = {}
         digest = hashlib.sha256()
         for f in files:
             raw = f.read_bytes()
             digest.update(f.name.encode() + b"\0" + raw)
             doc = yaml.safe_load(raw) or {}
             for name, spec in (doc.get("actions") or {}).items():
-                found = validate_action(str(name), spec)
+                name = str(name)
+                found = validate_action(name, spec)
+                if name in defined_in:
+                    # Neither definition wins: which one applied would depend on file order.
+                    found = [f"{name}: defined in both {defined_in[name]} and {f.name}."]
+                defined_in.setdefault(name, f.name)
                 if found:
-                    problems[str(name)] = found
-                actions[str(name)] = spec if isinstance(spec, dict) else {}
+                    problems[name] = found + problems.get(name, [])
+                actions[name] = spec if isinstance(spec, dict) else {}
         self._actions, self._problems, self._stamp = actions, problems, stamp
         self._version = digest.hexdigest()[:16] if files else "none"
 
@@ -661,10 +719,16 @@ class PolicyEngine:
             rule = spec.get("duplicate")
             at = time.time() if now is None else now
             repeat = find_repeat(rule, identity, action, params, earlier, at, keys) if rule else None
+            retry = ""
             if repeat:
                 record, state, words = repeat
                 subject = ", ".join(f"{f} {params[f]}" for f in rule["same"])
                 first = str(record["decision_id"])
+                if state == FAILED:
+                    retry = (f"Retry: decision {first[:8]} for the same {subject} {words}. "
+                             "Only the agent says it failed, so a human decides whether to try again.")
+                    repeat = None
+            if repeat:
                 if state == OPEN:
                     return Decision(
                         ESCALATE, action,
@@ -679,6 +743,12 @@ class PolicyEngine:
                 )
 
             reasons, tripped = self._bounds(spec, params)
+            if retry:
+                reasons.append(retry)
+                tripped.append("retry")
+            for fname, reason in self._verify(spec, params):
+                reasons.append(reason)
+                tripped.append(f"verify {fname}")
 
             evidence = spec.get("evidence") or {}
             if evidence.get("required", True) and params.get(EVIDENCE_FIELD) in (None, ""):
@@ -727,6 +797,38 @@ class PolicyEngine:
                 )
             return Decision(AUTO_EXECUTE, action, ["Within every autonomous bound."], self._version, mode=mode)
 
+    def _verify(self, spec: dict[str, Any], params: dict[str, Any]) -> list[tuple[str, str]]:
+        """Fields whose proposed value the warehouse does not confirm: (field, reason)."""
+        out: list[tuple[str, str]] = []
+        for fname, fspec in spec["fields"].items():
+            verify = fspec.get("verify")
+            if not verify or params.get(fname) is None:
+                continue
+            sql = str(verify["sql"])
+            args = {n: params.get(n) for n in _PLACEHOLDER.findall(sql)}
+            where = ", ".join(f"{n} {v}" for n, v in args.items())
+            if self._lookup is None:
+                out.append((fname, f"{fname} could not be checked: the gateway has no warehouse connection."))
+                continue
+            try:
+                truth = self._lookup(fname, sql, args)
+            except Exception as exc:  # noqa: BLE001 - an unreachable warehouse is a reason to ask a human
+                out.append((fname, f"{fname} could not be checked against the warehouse ({type(exc).__name__})."))
+                continue
+            if truth is AGREES:
+                continue
+            proposed = params[fname]
+            if truth is None:
+                out.append((fname, f"The warehouse has no {fname} for {where}."))
+            elif fspec["type"] == "number":
+                actual = _number(float(truth)) if isinstance(truth, (int, float)) or hasattr(truth, "__float__") else None
+                tolerance = abs(actual or 0.0) * float(verify.get("tolerance_pct", 0)) / 100
+                if actual is None or abs(float(proposed) - actual) > tolerance:
+                    out.append((fname, f"{fname} is {float(proposed):g}, but the warehouse has {truth} for {where}."))
+            elif _key(str(truth)) != _key(proposed):
+                out.append((fname, f"{fname} is {proposed}, but the warehouse has {truth} for {where}."))
+        return out
+
     @staticmethod
     def _bounds(spec: dict[str, Any], params: dict[str, Any]) -> tuple[list[str], list[str]]:
         reasons: list[str] = []
@@ -739,16 +841,15 @@ class PolicyEngine:
             else:
                 subject = bound["field"]
                 value = params.get(subject)
-                if value is None and spec["fields"][subject]["type"] == "boolean":
-                    value = False
-            if "equals" in bound:
+            if value is None:
+                # Not supplied is not the same as false: an unanswered "does this touch
+                # restricted data?" cannot be shown to be inside the bound.
+                limit = bound.get("equals", bound.get("max", bound.get("min")))
+                failed, default = True, f"{subject} was not supplied, so its bound cannot be checked."
+            elif "equals" in bound:
                 limit = bound["equals"]
                 failed = value != limit
                 default = f"{subject} must be {str(limit).lower() if isinstance(limit, bool) else limit} to run unattended."
-            elif value is None:
-                # An optional number that was not supplied cannot be shown to be inside a bound.
-                limit = bound.get("max", bound.get("min"))
-                failed, default = True, f"{subject} was not supplied, so its bound cannot be checked."
             elif "max" in bound:
                 limit = bound["max"]
                 failed = float(value) > limit
@@ -758,7 +859,8 @@ class PolicyEngine:
                 failed = float(value) < limit
                 default = f"{subject} is {float(value):g}; the autonomous minimum is {limit:g}."
             if failed:
-                reasons.append(_say(bound, default, value=value, limit=limit))
+                # A custom message describes a value outside the bound, not a missing one.
+                reasons.append(default if value is None else _say(bound, default, value=value, limit=limit))
                 tripped.append(_bound_id(index, bound))
         return reasons, tripped
 
@@ -779,8 +881,9 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
     against the verdict *before* shadow mode, so switching ``mode`` never changes
     what passes.
 
-    A scenario changes the example (``change``, ``remove``, ``role``) and may
-    propose more than once: ``before`` lists changes proposed first, each as its
+    A scenario changes the example (``change``, ``remove``, ``role``), may say
+    what the warehouse holds for a verified field (``warehouse``; otherwise it
+    agrees with the proposal), and may propose more than once: ``before`` lists changes proposed first, each as its
     own proposal; ``repeat`` proposes the scenario itself that many times; and
     ``after_hours`` makes the last proposal that much later.
 
@@ -788,6 +891,11 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
     """
     probe = PolicyEngine(policy_dir, packs_dir)
     results: list[dict[str, Any]] = []
+
+    def warehouse(says: dict[str, Any]) -> Lookup:
+        # What the warehouse holds in this scenario: by default whatever was proposed.
+        return lambda field, sql, args: says.get(field, AGREES)
+
     described = probe.describe()
     for action, problems in described["problems"].items():
         results.extend({"action": action, "name": "policy is well formed", "ok": False, "detail": p} for p in problems)
@@ -806,7 +914,8 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
         seen: set[str] = set()
         tripped: set[str] = set()
         for case in cases:
-            engine = PolicyEngine(policy_dir, packs_dir)   # fresh daily totals per scenario
+            # Fresh daily totals per scenario, and the warehouse the scenario describes.
+            engine = PolicyEngine(policy_dir, packs_dir, warehouse(case.get("warehouse") or {}))
             params = {**example, **(case.get("change") or {})}
             for gone in case.get("remove") or []:
                 params.pop(gone, None)
@@ -851,6 +960,7 @@ def run_scenarios(policy_dir: str, packs_dir: str | None = None) -> list[dict[st
                                       "Say which fields identify the target and for how long."})
         declared = [_bound_id(i, b) for i, b in enumerate(spec.get("auto_execute") or [])]
         declared += [k for k in ("daily_total", "daily_count", "duplicate") if spec.get(k)]
+        declared += [f"verify {f}" for f, s in spec["fields"].items() if isinstance(s, dict) and s.get("verify")]
         evidence = spec.get("evidence") or {}
         declared += ["evidence required"] * bool(evidence.get("required", True))
         declared += ["evidence reads"] * bool(evidence.get("certified", True))

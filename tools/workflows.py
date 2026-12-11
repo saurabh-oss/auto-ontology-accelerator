@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "mcp-gateway"))
 sys.path.insert(0, str(ROOT / "agents"))
 
 from policy import SCENARIO_NOW, PolicyEngine  # noqa: E402
+from warehouse import WarehouseLookup  # noqa: E402
 
 POLICIES, PACKS = str(ROOT / "policies"), str(ROOT / "semantic-packs")
 
@@ -93,7 +94,8 @@ def rehearse(spec: dict[str, Any]) -> list[tuple[bool, str, str]]:
 
     found = runtime.certified_evidence(agent.certified_statements())
     evidence = {key: runtime.require_shape(agent.REQUIRED_COLUMNS, key, e) for key, e in found.items()}
-    engine = PolicyEngine(POLICIES, PACKS)   # the gateway's engine and files, with a clean day
+    # The gateway's engine and files, with a clean day, checking verified fields against this warehouse.
+    engine = PolicyEngine(POLICIES, PACKS, WarehouseLookup.from_env())
     decided = [
         (action, params, engine.evaluate(spec["agent"]["identity"], spec["agent"]["role"], action, params, SCENARIO_NOW))
         for action, params in agent.build_proposals(evidence)

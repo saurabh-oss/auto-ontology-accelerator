@@ -5,9 +5,10 @@ Proves the whole interactive path without a desktop client: dynamic client
 registration, authorization-code + PKCE against Auto Ontology, then an MCP
 session through the guardrail gateway using the issued token.
 
-It signs in as the agent's non-admin account (created by bootstrap) because the
-gateway refuses the admin account. Runs on the host, since OAuth uses the
-browser-facing URLs:
+It signs in as a non-admin account of its own, mcp.smoke@example.com, because
+the gateway refuses administrators. No password is stored: each run signs in as
+the admin (from .env) to give that account a one-time password. Runs on the
+host, since OAuth uses the browser-facing URLs:
 
     pip install httpx
     python tools/mcp_smoke.py
@@ -36,6 +37,32 @@ def env(name: str) -> str:
     raise SystemExit(f"{name} missing from .env")
 
 
+SMOKE_USER = "mcp.smoke@example.com"
+
+
+def one_time_password(app: str) -> str:
+    """Create the smoke-test viewer account if needed and give it a fresh password."""
+    password = secrets.token_urlsafe(24)
+    with httpx.Client(base_url=app, timeout=60.0, headers={"origin": app}) as admin:
+        signed_in = admin.post("/api/auth/sign-in/email", json={
+            "email": env("AUTO_ONTOLOGY_ADMIN_EMAIL"), "password": env("AUTO_ONTOLOGY_ADMIN_PASSWORD")})
+        assert signed_in.status_code == 200, f"admin sign-in failed: {signed_in.status_code}"
+        users = admin.get("/api/auth/admin/list-users", params={
+            "searchField": "email", "searchValue": SMOKE_USER, "searchOperator": "contains"}).json().get("users") or []
+        user = next((u for u in users if u.get("email") == SMOKE_USER), None)
+        if user is None:
+            invite = admin.post("/api/invitations", json={"email": SMOKE_USER, "name": "MCP smoke test", "role": "viewer"})
+            assert invite.status_code in (200, 201), f"invitation failed: {invite.status_code}"
+            code = invite.json()["url"].rstrip("/").split("/")[-1].split("?")[0].split("=")[-1]
+            accepted = admin.post(f"/api/invitations/{code}/accept", json={"password": password})
+            assert accepted.status_code in (200, 201), f"accepting the invitation failed: {accepted.status_code}"
+        else:
+            assert user.get("role") == "viewer", f"{SMOKE_USER} must be a viewer account"
+            reset = admin.post("/api/auth/admin/set-user-password", json={"userId": user["id"], "newPassword": password})
+            assert reset.status_code == 200, f"setting a one-time password failed: {reset.status_code}"
+    return password
+
+
 def sse_json(response: httpx.Response) -> dict:
     """An MCP reply is either plain JSON or one JSON-RPC message in an SSE frame."""
     if response.headers.get("content-type", "").startswith("application/json"):
@@ -48,7 +75,7 @@ def sse_json(response: httpx.Response) -> dict:
 
 def main() -> int:
     app, gateway = env("APP_URL"), env("AUTO_ONTOLOGY_MCP_PUBLIC_URL")
-    agent = json.loads((ROOT / "var" / "secrets" / "agent.json").read_text(encoding="utf-8"))
+    agent = {"email": SMOKE_USER, "password": one_time_password(app)}
     resource = gateway + "/mcp"
 
     with httpx.Client(timeout=60.0, headers={"origin": app}) as http:
