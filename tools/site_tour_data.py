@@ -1,7 +1,8 @@
 """Builds site/tour-data.js: the recorded output the website's two use-case tours replay.
 
 Nothing is typed by hand. Every line is copied from a capture in video-kit/*/terminal/
-(real output of the scripts, see video-kit/README.md) or from a file in this repository,
+(real output of the scripts, see video-kit/README.md; that folder is kept locally and is
+git-ignored, so run this where it exists) or from a file in this repository,
 by line number. Each range names text its first line must contain, so a capture that is
 replaced by a different run fails here instead of showing the wrong lines. A gap between
 two ranges becomes a null, which the page draws as an omission mark.

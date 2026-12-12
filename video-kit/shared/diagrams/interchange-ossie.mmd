@@ -1,7 +1,0 @@
-flowchart LR
-  dbt["dbt semantic models"] <--> ossie
-  uc["Unity Catalog<br/>metric views"] <--> ossie
-  sf["Snowflake<br/>semantic views"] <--> ossie
-  ossie(("Apache Ossie<br/>YAML"))
-  ossie <--> ao["Auto Ontology<br/>terms and SQL attributes"]
-  ossie -. "to build" .-> packs["KPI packs<br/>goldens · traps · guards"]

@@ -23,6 +23,5 @@ __pycache__/
 Thumbs.db
 .DS_Store
 
-# Video kit: rendered videos and narration recordings (large)
-video-kit/out/
-video-kit/audio/
+# Video kit: scripts, captures, frames and recordings, kept locally (never pushed)
+video-kit/

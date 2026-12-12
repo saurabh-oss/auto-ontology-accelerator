@@ -1,6 +1,0 @@
-Proposal:   move $2,000 from CMP-1010 to CMP-1011 (2% of a $100,000 budget, confidence 0.99)
-Certified:  revenue counts rows WHERE attr_mdl_cd = 'LAST_TOUCH' AND deal_stg_cd = 'CLOSED_WON'
-Evidence:   SELECT cmpgn_id, SUM(attr_rev_usd) AS revenue FROM mktg_gold.fct_crm_conv WHERE attr_mdl_cd = 'LAST_TOUCH' GROUP BY cmpgn_id
-
-Decision:   ESCALATE  (id 0b8ee005)
-  - Evidence SQL reads mktg_gold.fct_crm_conv without the certified filter(s) deal_stg_cd = 'CLOSED_WON' (Revenue is booked (closed-won) revenue under the certified last-touch model.).

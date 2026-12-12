@@ -1,7 +1,0 @@
-b01-verify-packs	.\scripts\verify_packs.ps1
-b02-drift	.\scripts\demo.ps1 drift
-b03-spoof	.\scripts\demo.ps1 spoof
-b04-agent-asks-ontology	.\scripts\run_agent.ps1
-b05-agent-certified-sql	.\scripts\run_agent.ps1 -Evidence certified-sql
-b06-approve-list	.\scripts\approve.ps1 list
-b07-scorecard	.\scripts\autonomy.ps1

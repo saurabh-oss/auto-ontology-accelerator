@@ -27,7 +27,6 @@ Auto Ontology itself is wrapped unmodified. It builds the semantic layer over yo
 | Plan this on Databricks with Unity Catalog, Snowflake, BigQuery or others | [`docs/ENTERPRISE_ADOPTION.md`](docs/ENTERPRISE_ADOPTION.md) |
 | See two use cases played back, step by step | [the website](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases), or [below](#two-worked-use-cases) |
 | Demonstrate it to someone, step by step | [`docs/DEMO.md`](docs/DEMO.md) |
-| Make an explainer video from real captures | [`video-kit/README.md`](video-kit/README.md) |
 | See how the parts fit and what is trusted | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | Know what is not done | [`docs/GAPS.md`](docs/GAPS.md) |
 
@@ -81,7 +80,7 @@ You can run NVIDIA Auto Ontology on its own, and you should: it drafts the gloss
 
 ## Two worked use cases
 
-Both were run from start to finish on 10 December 2026. The website [plays them back](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases) step by step, using the output those runs printed; [`docs/DEMO.md`](docs/DEMO.md) is the same material as a script for presenting it, and [`video-kit/`](video-kit/README.md) holds the captures.
+Both were run from start to finish on 10 December 2026. The website [plays them back](https://saurabh-oss.github.io/auto-ontology-accelerator/#usecases) step by step, using the output those runs printed; [`docs/DEMO.md`](docs/DEMO.md) is the same material as a script for presenting it. The raw captures (`video-kit/`, cited below by file name) are kept by the maintainer and are not in this repository.
 
 **1. An onboarding agent that has to earn its autonomy** (agents acting across HR, IT, identity and learning systems). The agent finds four systems with overdue onboarding tasks and proposes one priority ticket for each. The limits are the People Operations owner's, in a file. The action is in shadow mode, so every proposal waits for a person; one was approved and carried out, one rejected. Run again, the agent raises nothing twice. The record so far is two rulings with 50% agreement, which is far too little to widen anything on.
 
@@ -95,10 +94,10 @@ Real: identity checks, policy decisions, approvals, repeat recognition, the ledg
 
 Two things those runs showed, which the website shows too:
 
-- **A live chat answer was fluent and half right.** Asked for the campaigns with the highest ROAS and the ones over their budget cap, it took 86 seconds, kept the certified filters and got the ROAS figures right. Its budget column was zero on every row (the top campaign has used 83.4% of its cap), and the one campaign over its cap, CMP-1016 at 117.4%, was cut off by `LIMIT 10`. The check is in [`video-kit/semantic-layer/terminal/b08-chat-answer-check.txt`](video-kit/semantic-layer/terminal/b08-chat-answer-check.txt).
+- **A live chat answer was fluent and half right.** Asked for the campaigns with the highest ROAS and the ones over their budget cap, it took 86 seconds, kept the certified filters and got the ROAS figures right. Its budget column was zero on every row (the top campaign has used 83.4% of its cap), and the one campaign over its cap, CMP-1016 at 117.4%, was cut off by `LIMIT 10`. The check is in `video-kit/semantic-layer/terminal/b08-chat-answer-check.txt`.
 - **The evidence check reads the SQL, not its result.** In a live run a model kept every certified filter and changed the comparison period, reporting an earlier ROAS of 2.26 where the certified figure is 4.05, and a $4,276.77 shift ran unattended ($4,357.08 on certified SQL). The written limits still stopped the $29,117.01 shift. This is open item R1 in [`docs/GAPS.md`](docs/GAPS.md).
 
-Real: the tested definitions, the evidence check, the identity checks, and Auto Ontology answering on PostgreSQL. Not run: anything on a Databricks workspace, including a pack that calls a metric view; the files in [`video-kit/semantic-layer/sketch/`](video-kit/semantic-layer/sketch/) are sketches written from Databricks' documentation.
+Real: the tested definitions, the evidence check, the identity checks, and Auto Ontology answering on PostgreSQL. Not run: anything on a Databricks workspace, including a pack that calls a metric view; the files in `video-kit/semantic-layer/sketch/` are sketches written from Databricks' documentation.
 
 ## How it fits together
 
@@ -153,7 +152,7 @@ The [project website](https://saurabh-oss.github.io/auto-ontology-accelerator/) 
 
 **Policy as tested code.** The agent proposes; limits in a file decide, and scenarios prove the limits.
 
-The pictures are generated from `site/` by `.\scripts\site_screenshots.ps1`. The terminal output and file excerpts in the two use cases are copied line for line from the captures in `video-kit/` by [`tools/site_tour_data.py`](tools/site_tour_data.py).
+The pictures are generated from `site/` by `.\scripts\site_screenshots.ps1`. The terminal output and file excerpts in the two use cases are copied line for line from the captures in `video-kit/` by [`tools/site_tour_data.py`](tools/site_tour_data.py); that folder is kept locally and is not in this repository, so the generated `site/tour-data.js` is committed instead.
 
 ## Quickstart (Windows 10/11)
 
@@ -442,7 +441,7 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Workflow contracts are consistent and rehearse as stated | Verified | `verify_workflows.ps1`: 2 contracts, 6 rehearsal steps, on certified SQL with the gateway's own policy engine |
 | A second workflow from files alone | Verified | the onboarding workflow is a KPI, a policy file, an agent module and a contract; no gateway code names either workflow or its actions |
 | Propose, decide and record through the live gateway | Verified | marketing: one `AUTO_EXECUTE` ($4,357.08, carried out, outcome recorded) and one `ESCALATE` ($29,117.01). Onboarding, in shadow mode: four `ESCALATE`, three of which policy would have allowed |
-| Approve, then carry out | Verified | one live approval: a person approved the onboarding ticket for the HR system with `approve.ps1` (decision `82f04982`), and `run_agent.ps1 -Workflow onboarding_unblocker -Resume` carried it out and recorded the outcome. A rejection was made in the 10 December rehearsal, on a second copy of the gateway with its own ledger ([`video-kit/shared/rehearsal-record/`](video-kit/shared/rehearsal-record/)); the rules (approver role, no self-approval, one ruling, proposer-only outcome) are covered by the test suite |
+| Approve, then carry out | Verified | one live approval: a person approved the onboarding ticket for the HR system with `approve.ps1` (decision `82f04982`), and `run_agent.ps1 -Workflow onboarding_unblocker -Resume` carried it out and recorded the outcome. A rejection was made in the 10 December rehearsal, on a second copy of the gateway with its own ledger (`video-kit/shared/rehearsal-record/`); the rules (approver role, no self-approval, one ruling, proposer-only outcome) are covered by the test suite |
 | A repeated proposal is decided once | Verified | live, by running both agents again: the $4,357 shift already carried out was refused, the ticket already carried out was refused, and every proposal still waiting for a human was answered with the existing request instead of a new one. The earlier double execution is recorded in [GAPS](docs/GAPS.md) |
 | A decision ledger several gateways share, in Postgres | Verified, not the default here | live, two temporary gateways on one ledger database: the second recognised the first's decisions as repeats and read its daily total; the gateway's database account was refused `UPDATE`, `DELETE` and `TRUNCATE`. A copy of this machine's file ledger imported once, to identical records and the same scorecard. Tests in CI on a Postgres service: shared records, ordering under the lock, reconnecting. The running stack still uses the file ([`docs/PRODUCTION.md`](docs/PRODUCTION.md)) |
 | Approvers who sign in, on an approval page | Verified on a temporary gateway | the gateway gives a signed-in person the approver role a contract names for their address, and never a role that proposes; bootstrap writes the list from the contracts. The page at `/approvals`, live on 11 December 2026, with a headless Chromium on a gateway with its own ledger beside the Compose stack: signed in through Auto Ontology's own login and consent pages as a non-admin account named as an approver; approved one of the marketing agent's escalations with a note, which the agent then read as approved; gave the first of two approvals to a shift above $50,000; signed out and in again; upstream's administrator refused at sign-in. Its session is accepted by the page alone, with a declared identity, as same-origin JSON; covered by tests. Not run on Kubernetes, and no ruling from it on this machine's live queue ([`docs/PRODUCTION.md`](docs/PRODUCTION.md), section 5) |
@@ -453,7 +452,7 @@ Checked on Windows 11 with Docker Desktop and a free build.nvidia.com key, again
 | Semantic compilation | Verified | about 13 minutes on the free tier: 8 terms, 7 inferred joins, 57 column descriptions |
 | KPI packs registered in the ontology | Verified | 13 of 13 attached to the term for their table, all passing upstream's SQL validation; conventions published as a custom prompt |
 | Question answering through the gateway | Verified | both workflow agents in `ontology` mode, each as its own non-admin identity. Marketing: both planted incidents found, findings identical to the certified SQL, one `AUTO_EXECUTE` and one `ESCALATE`. Onboarding: the four backlog rows identical to the certified SQL, and the generated SQL passed the evidence guards |
-| Auto Ontology's own screens on this data, and a chat question | Captured with a headless browser | glossary, term, graph, table and chat pages on 10 December 2026 ([`video-kit/shared/ui/`](video-kit/shared/ui/)). The chat answer took 86 seconds; its SQL carried the certified filters and its ROAS figures matched, but its budget column was zero on every row and it left out the one campaign over its cap |
+| Auto Ontology's own screens on this data, and a chat question | Captured with a headless browser | glossary, term, graph, table and chat pages on 10 December 2026 (`video-kit/shared/ui/`). The chat answer took 86 seconds; its SQL carried the certified filters and its ROAS figures matched, but its budget column was zero on every row and it left out the one campaign over its cap |
 | MCP through the gateway with OAuth sign-in | Verified with a scripted client | [`tools/mcp_smoke.py`](tools/mcp_smoke.py): discovery, registration, PKCE, `tools/list`, `check_readiness` reports ready; on Compose, and on Kubernetes over the gateway's HTTPS in the end-to-end test. Desktop clients not yet tried |
 | Kubernetes, beside upstream's published chart | Verified on one test cluster | single-node k3s with Kubernetes 1.37 and upstream's 1.3.0 release, a placeholder model key: both charts installed; bootstrap wrote its Secrets; both agents ran through the gateway with the same decisions as on Compose, repeats recognised across two gateway replicas; a changed policy in force on both 69 seconds after `k8s content`; network policies kept an agent pod to the gateway and the warehouse; TLS at the ingress and in the gateway pod; upstream's model calls arrived at the model gate. Compilation, questions and a real key not run there ([`docs/KUBERNETES.md`](docs/KUBERNETES.md)) |
 | End-to-end test on Kubernetes | Verified | [`deploy/test/e2e-k3s.sh`](deploy/test/e2e-k3s.sh), from a clean start here; CI runs it on every push: both charts on a throwaway k3s cluster; bootstrap; both agents with the expected decisions and amounts; a ruling through the approval tool and the approved shift carried out; an approved onboarding ticket carried out by the gateway through its dry-run connector; every repeat recognised; NetworkPolicy probes; the MCP smoke test; traces at a collector. Placeholder model key |
@@ -484,7 +483,6 @@ auto-ontology-accelerator/
 ├── tools/                           pack, policy, workflow and ontology verifiers, approvals, autonomy report, bootstrap, site_tour_data, content-template/
 ├── docs/                            CONCEPTS.md, WORKFLOWS.md, ARCHITECTURE.md, PRODUCTION.md, KUBERNETES.md, ENTERPRISE_ADOPTION.md, DEMO.md, GAPS.md, images/
 ├── site/                            project website (static; deployed to GitHub Pages)
-├── video-kit/                       captures from real runs, two video scripts, and the tools that rendered them
 └── upstream/                        NVIDIA/auto-ontology, cloned by setup (git-ignored)
 ```
 

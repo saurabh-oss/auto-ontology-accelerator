@@ -1,6 +1,0 @@
-onboarding_queue_escalation
-  proposed 6:  ran unattended 0   sent to a human 4   denied 2
-  human rulings:  approved 1   rejected 1   still pending 2   expired unruled 0   (approval rate 50%)
-  carried out:    executed 1   failed 0
-  proposed again: 2 answered with the request already waiting   2 refused as already carried out or rejected (counted in denied)
-  shadow mode:    policy would have let 3 run unattended; approvers approved 1 and rejected 1 of those ruled on (agreement 50%)

@@ -1,4 +1,0 @@
-1. The marketing agent's token, declaring itself to be cfo@example.com:
-   HTTP 403  {"error":"identity_mismatch","detail":"'x-auto-ontology-user-id' does not match the authenticated caller."}
-2. The same token, declaring itself honestly as marketing.agent@example.com:
-   HTTP 200  {"identity":"marketing.agent@example.com","window_seconds":3600,"tool_calls_used":0,"tool_calls_max":120,"questions_used":0,"questions_max":25}
