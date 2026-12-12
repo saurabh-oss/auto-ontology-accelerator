@@ -7,9 +7,11 @@
 # them from the accelerator's .env, so nothing secret lives in this file. A
 # source already registered is left alone; bootstrap tests the others first.
 #
-# The containers must be able to reach the host you name. Agents run on an
-# internal network that reaches only the gateway and the stack's own Postgres,
-# so `-Evidence certified-sql` works only against that one (docs/GAPS.md).
+# The containers must be able to reach the host you name. The verifiers and
+# the gateway also read one warehouse themselves (AOA_DW_* in .env): PostgreSQL,
+# or Databricks with AOA_DW_KIND=databricks (docs/PRODUCTION.md, section 2).
+# Agents run on an internal network that reaches only the gateway and the
+# stack's own Postgres: elsewhere they read certified metrics through the gateway.
 sources: []
 
 # Examples (uncomment and adapt one):

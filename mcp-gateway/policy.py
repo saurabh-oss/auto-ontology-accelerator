@@ -72,6 +72,8 @@ import yaml
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+import warehouse as dw
+
 AUTO_EXECUTE = "AUTO_EXECUTE"
 ESCALATE = "ESCALATE"
 DENY = "DENY"
@@ -90,8 +92,8 @@ _ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
 ENV_PREFIX = "AOA_ACTION_"
 SHADOW_REASON = "Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy."
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-# The SQL dialect evidence is written in (that of the warehouse it was run against).
-SQL_DIALECT = os.environ.get("AOA_SQL_DIALECT", "postgres")
+# The SQL dialect evidence is written in: AOA_SQL_DIALECT, or that of the warehouse (AOA_DW_KIND).
+SQL_DIALECT = dw.sql_dialect()
 # Evidence longer than this is not parsed; it goes to a human instead.
 MAX_EVIDENCE_CHARS = 100_000
 # ``verify.sql`` names the proposal fields it reads as %(field)s.
@@ -206,7 +208,8 @@ def _conjuncts(node: exp.Expression | None) -> list[exp.Expression]:
 
 def _canonical(predicate: exp.Expression, aliases: set[str] | None) -> str | None:
     """A predicate as comparable text: column qualifiers removed, identifiers folded as
-    Postgres folds them, literals left exactly as written, comments dropped.
+    the warehouse folds them (Postgres: unquoted ones to lower case; Databricks: all of
+    them, quoted or not), literals left exactly as written, comments dropped.
 
     ``aliases`` are the names the guarded table goes by in this query; a column
     qualified by anything else belongs to another table, and None is returned.
@@ -221,8 +224,9 @@ def _canonical(predicate: exp.Expression, aliases: set[str] | None) -> str | Non
             column.set(part, None)
     for ident in node.find_all(exp.Identifier):
         text = str(ident.this)
-        if not ident.quoted:
+        if not ident.quoted or SQL_DIALECT == "databricks":
             ident.set("this", text.lower())
+            ident.set("quoted", False)
         elif text == text.lower():
             ident.set("quoted", False)
     while isinstance(node, exp.Paren):

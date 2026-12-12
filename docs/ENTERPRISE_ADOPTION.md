@@ -12,11 +12,12 @@ Read [CONCEPTS.md](CONCEPTS.md) first if "ontology" and "semantic layer" are new
 
 ## How much of this has been tested
 
-This project has only ever been run against the PostgreSQL warehouse it generates. Nothing on this page beyond that has been run by this project. Each claim below carries one of three labels so you can tell what you are relying on.
+This project has only ever been run against the PostgreSQL warehouse it generates. Nothing on this page beyond that has been run by this project. Each claim below carries one of four labels so you can tell what you are relying on.
 
 | Label | Meaning |
 | --- | --- |
 | **Verified here** | Run and checked in this repository. See the [verified table](../README.md#what-has-been-verified). |
+| **Built, not run** | In this repository and covered by its tests against a stand-in for the vendor's service, but never run against the real one. |
 | **In upstream** | Present in NVIDIA Auto Ontology's code or documentation at the commit in [`upstream.lock`](../upstream.lock). Read, not run, by this project. |
 | **To build** | Does not exist. A work item for whoever adopts this, listed in [the work list](#what-you-would-have-to-build). |
 
@@ -123,8 +124,8 @@ Pick one domain with a clear owner and five to ten metrics people argue about. M
 4. **Choose where model calls go.** During compilation, column names and sampled values from your tables are included in prompts. Send them only to an endpoint you are allowed to send that data to: a self-hosted NIM, or a hosted endpoint covered by your agreements. Set it with `AOA_MODEL_UPSTREAM` in `.env`. Upstream also has settings that reduce what is scanned (distinct-value scanning, and `PREVENT_SEMANTIC_FK_DB_QUERIES`).
 5. **Compile, then review.** Switch on semantic compilation. Have the domain owner read every generated term and description and certify the ones that are right. Expect corrections: in this project's run, the PII classifier tagged budget caps and task statuses as personal data.
 6. **Write the KPI pack.** One entry per metric, in Databricks SQL, following pattern A or B. Add the trap queries your analysts already know about. Add a `guard` for every filter that must always apply.
-7. **Pin the golden values to data that does not move.** The synthetic warehouse is deterministic, which is why its goldens are stable. Production data changes daily. Compute each golden over a frozen copy (`AOA_FIXTURE_DATABASE`), and check the live warehouse with `verify_packs.ps1 -Live` (queries run, columns and traps hold) and Auto Ontology's copy of each definition with `verify_ontology.ps1`. **Verified here** on PostgreSQL; see [PRODUCTION.md](PRODUCTION.md). On Databricks all three need the connection option in the next step.
-8. **Run the verifier against Databricks.** **To build:** `tools/packs.py` connects with a PostgreSQL driver today. It needs a Databricks connection option. The comparison logic does not change.
+7. **Pin the golden values to data that does not move.** The synthetic warehouse is deterministic, which is why its goldens are stable. Production data changes daily. Compute each golden over a frozen copy (`AOA_FIXTURE_DATABASE`), and check the live warehouse with `verify_packs.ps1 -Live` (queries run, columns and traps hold) and Auto Ontology's copy of each definition with `verify_ontology.ps1`. **Verified here** on PostgreSQL; see [PRODUCTION.md](PRODUCTION.md). On Databricks they read through the option in the next step, with `AOA_FIXTURE_DATABASE` naming a frozen catalog.
+8. **Run the verifier against Databricks.** Set `AOA_DW_KIND=databricks`, the workspace host, the SQL warehouse's HTTP path and a service principal's OAuth secret in `.env` ([PRODUCTION.md](PRODUCTION.md), section 2). The verifier, the gateway's `verify` lookups and its certified metrics then read through Databricks' Statement Execution API, and the evidence guards parse Databricks SQL. Agents get certified numbers from the gateway; they hold no Databricks credential. **Built, not run:** tested against a fake of the API, not against a workspace.
 9. **Put the gateway in front** and give pilot users non-admin accounts.
 
 **Done when** the verifier passes in CI against Databricks, and the domain owner agrees that answers to twenty real questions match what an analyst would have produced.
@@ -196,8 +197,8 @@ Ordered by when the plan above needs it.
 
 | # | Work item | Needed in | Open item |
 | --- | --- | --- | --- |
-| 1 | Pack verifier that can connect to Databricks, Snowflake or BigQuery | Phase 1 | R13 |
-| 2 | `verify` lookups and drift checks beyond PostgreSQL. (Drift checks for data that moves, a fixture copy, `-Live` and `verify_ontology.ps1`, and registration from `sources.yaml` are **verified here** with PostgreSQL) | Phase 1 | R13 |
+| 1 | Pack verifier on Snowflake or BigQuery, and a first run on a Databricks workspace (the Databricks option is **built, not run**) | Phase 1 | R13 |
+| 2 | `verify` lookups and drift checks beyond PostgreSQL and Databricks. (On Databricks they are **built, not run**. Drift checks for data that moves, a fixture copy, `-Live` and `verify_ontology.ps1`, and registration from `sources.yaml` are **verified here** with PostgreSQL) | Phase 1 | R13 |
 | 3 | Test of pattern A: a pack entry that calls a metric view or semantic view | Phase 1 | R4 |
 | 4 | Pack generation from an Ossie file | Phase 1, pattern C | R4 |
 | 5 | Guards for time windows and grain, not only required filters (filters in aggregate `FILTER` clauses are **verified here** in tests). (Comparing an answer an action cites with the certified result is **verified here**: in tests and scenarios, and live with answers that agreed) | Phase 1 | R1 |

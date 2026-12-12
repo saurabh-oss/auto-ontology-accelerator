@@ -47,6 +47,9 @@ spec:
                 - {name: AOA_GATEWAY_URL, value: {{ printf "%s://%s-gateway:%d" (ternary "https" "http" (not (empty $tls))) (include "aoa.fullname" $) (int $.Values.gateway.service.port) | quote }}}
                 - {name: AOA_AGENT_CREDENTIALS, value: /run/aoa/credentials.json}
                 - {name: AOA_CONTENT, value: /content}
+                # Only the kind, never a Databricks credential: on Databricks an agent
+                # reads certified metrics through the gateway (POST /certified).
+                - {name: AOA_DW_KIND, value: {{ $.Values.warehouse.kind | quote }}}
                 - {name: PGHOST, value: {{ $.Values.warehouse.host | quote }}}
                 - {name: PGPORT, value: {{ $.Values.warehouse.port | quote }}}
                 - {name: AOA_DW_DATABASE, value: {{ $.Values.warehouse.database | quote }}}

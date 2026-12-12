@@ -57,15 +57,32 @@
       </div>
       <ul class="stats" aria-label="Project facts">
         <li><b data-count="13">13</b><span>certified KPIs, each with a golden value</span></li>
-        <li><b data-count="45">45</b><span>policy checks; every limit is exercised</span></li>
-        <li><b data-count="135">135</b><span>automated tests, no model needed</span></li>
+        <li><b data-count="54">54</b><span>policy checks; every limit is exercised</span></li>
+        <li><b data-count="222">222</b><span>automated tests, no model needed</span></li>
         <li><b data-count="0">0</b><span>upstream files modified</span></li>
       </ul>
     </div>
 
-    <div class="hero-demo" aria-label="Animated example of the gateway inspecting requests">
-      <div class="inspector" id="hero-inspector"></div>
-      <p class="caption">Live loop: real responses from the gateway's test run.</p>
+    <div class="hero-demo">
+      <section class="gates" id="gates" aria-label="Five gates every agent action passes, replaying real gateway answers">
+        <div class="gates-top">
+          <p class="gates-kicker">Between an agent and an action: <b>five gates</b></p>
+          <div class="gates-cases" role="group" aria-label="Real cases"></div>
+        </div>
+        <div class="gates-proposal">
+          <span class="gates-who">marketing.agent@example.com</span>
+          <code class="gates-what">campaign_budget_shift: $4,276.77 CMP-1005 → CMP-1039</code>
+        </div>
+        <ol class="gates-list">
+          <li><i>1</i><div><b>Who is asking?</b><span>The identity its credential proves. A header alone proves nothing.</span><p class="gate-out"></p></div></li>
+          <li><i>2</i><div><b>Is the number certified?</b><span>The evidence keeps every filter the KPI pack certifies.</span><p class="gate-out"></p></div></li>
+          <li><i>3</i><div><b>Inside the owner's limits?</b><span>Caps the business owner wrote as YAML, and tested.</span><p class="gate-out"></p></div></li>
+          <li><i>4</i><div><b>Decided before?</b><span>The ledger remembers, so the agent need not.</span><p class="gate-out"></p></div></li>
+          <li><i>5</i><div><b>Has it earned autonomy?</b><span>In shadow mode a person rules until the record says otherwise.</span><p class="gate-out"></p></div></li>
+        </ol>
+        <div class="gates-verdict" aria-live="polite"></div>
+        <p class="gates-foot">Recorded output of <code class="gates-source">.\scripts\run_agent.ps1</code>, copied line for line from runs on 10 and 11 December 2026. Pick a case.</p>
+      </section>
     </div>
   </div>
   <a class="scroll-cue" href="#basics" aria-label="Scroll to the introduction"><span></span></a>
@@ -329,7 +346,7 @@
           <h4>Agents with names and budgets</h4>
           <p class="road-without"><b>On your own</b> A backend that trusts a header saying who the caller is, and two roles: admin and viewer.</p>
           <p class="road-with"><b>Here</b> A gateway that verifies who is calling, never lets an admin account carry agent traffic, and counts each identity's calls.</p>
-          <p class="road-proof">193 gateway tests · anonymous, spoofed and admin callers refused in live probes</p>
+          <p class="road-proof">212 gateway tests · anonymous, spoofed and admin callers refused in live probes</p>
         </div>
       </li>
       <li class="road-stop">
@@ -894,6 +911,7 @@ notepad .env
 
 <script src="app.js" defer></script>
 <script src="tour-data.js" defer></script>
+<script src="gates.js" defer></script>
 <script src="tour.js" defer></script>
 </body>
 </html>

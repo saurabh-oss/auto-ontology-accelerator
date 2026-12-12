@@ -71,6 +71,18 @@ TOUR = {
         "view": [code("video-kit/semantic-layer/sketch/databricks_metric_view.sql", "sql", (1, 99, ""), label="In Databricks: the definition, once")],
         "entry": [code("video-kit/semantic-layer/sketch/kpi_pack_calling_metric_view.yaml", "yaml", (1, 99, ""), label="In the KPI pack: call it, and add the test")],
     },
+    # The hero's five gates (site/gates.js): one real gateway answer per case. Which gate
+    # decided it is the page's reading of these lines; the lines themselves are copied.
+    "gates": {
+        "bounds": [run(r".\scripts\run_agent.ps1", SL + "b04-agent-asks-ontology.txt", (10, 10, "$4,276.77"), (12, 14, "AUTO_EXECUTE"))],
+        "spoof": [run(r".\scripts\demo.ps1 spoof", SL + "b03-spoof.txt", (1, 2, "cfo@example.com"))],
+        "uncertified": [run(r".\scripts\demo.ps1 drift", SL + "b02-drift.txt", (1, 1, "Proposal:"), (5, 6, "Decision:"))],
+        "limits": [run(r".\scripts\run_agent.ps1", SL + "b04-agent-asks-ontology.txt", (16, 16, "$29,117.01"), (18, 22, "ESCALATE"))],
+        "repeat": [run(r".\scripts\run_agent.ps1 -Evidence certified-sql", SL + "b05-agent-certified-sql.txt", (10, 10, "$4,357.08"), (12, 14, "DENY"))],
+        "shadow": [run(r".\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql", EE + "a04-run-agent.txt",
+                       (30, 30, "HRIS"), (32, 34, "ESCALATE")),
+                   run(r".\scripts\run_agent.ps1 -Workflow onboarding_unblocker -Resume", EE + "a08-resume.txt", (6, 8, "HRIS"))],
+    },
 }
 
 out = ROOT / "site" / "tour-data.js"

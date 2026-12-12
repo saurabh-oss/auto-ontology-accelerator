@@ -50,6 +50,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -241,17 +242,19 @@ def certified_evidence(statements: dict[str, str], gateway: "Gateway | None" = N
                 del direct[key]
     if not direct:
         return out
-    import psycopg
+    # PostgreSQL or Databricks SQL, as AOA_DW_KIND says (mcp-gateway/warehouse.py, shipped in the image).
+    sys.path.insert(0, str(ROOT / "mcp-gateway"))
+    import warehouse
 
-    with psycopg.connect(
-        host=os.environ.get("PGHOST", "postgres"), port=int(os.environ.get("PGPORT", "5432")),
-        dbname=os.environ.get("AOA_DW_DATABASE", "enterprise_dw"),
-        user=os.environ.get("AOA_DW_READER_USER", "aoa_reader"), password=os.environ["AOA_DW_READER_PASSWORD"],
-    ) as conn, conn.cursor() as cur:
+    if not warehouse.configured():
+        raise EvidenceError(
+            f"{', '.join(sorted(direct))}: not a certified metric the gateway serves, and this process has no "
+            f"{warehouse.kind()} warehouse to read it from. On Databricks an agent reads only through the gateway: "
+            "make it a pack metric and name it in the action's evidence.answers.")
+    with warehouse.from_env() as conn:
         for key, sql in direct.items():
-            cur.execute(sql)
-            columns = [c.name for c in cur.description]
-            out[key] = Evidence([dict(zip(columns, row)) for row in cur.fetchall()], " ".join(sql.split()))
+            columns, rows = conn.query(sql, timeout_s=50)
+            out[key] = Evidence([dict(zip(columns, row)) for row in rows], " ".join(sql.split()))
     return out
 
 

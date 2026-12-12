@@ -245,6 +245,10 @@ services:
       AOA_DW_DATABASE: ${AOA_DW_DATABASE:-enterprise_dw}
       AOA_DW_READER_USER: ${AOA_DW_READER_USER:-aoa_reader}
       AOA_DW_READER_PASSWORD: ${AOA_DW_READER_PASSWORD}
+      # Only the kind, never a Databricks credential: this network cannot reach a
+      # workspace, so on Databricks an agent reads certified metrics through the
+      # gateway (POST /certified), and a statement it would run itself fails plainly.
+      AOA_DW_KIND: ${AOA_DW_KIND:-postgres}
     volumes:
       # The shared loop (agents/runtime.py, agents/run.py) comes from this repository.
       - ../../agents:/work/agents:ro
@@ -283,12 +287,22 @@ services:
       AOA_MAX_TOOL_CALLS_PER_WINDOW: ${AOA_MAX_TOOL_CALLS_PER_WINDOW:-120}
       AOA_MAX_QUESTIONS_PER_WINDOW: ${AOA_MAX_QUESTIONS_PER_WINDOW:-25}
       AOA_MAX_PROPOSALS_PER_WINDOW: ${AOA_MAX_PROPOSALS_PER_WINDOW:-60}
-      # Read-only warehouse access, for policy fields declared with `verify`.
+      # Read-only warehouse access, for policy fields declared with `verify` and
+      # certified metrics (POST /certified, answer comparison): PostgreSQL, or
+      # Databricks SQL when AOA_DW_KIND=databricks (mcp-gateway/warehouse.py).
+      AOA_DW_KIND: ${AOA_DW_KIND:-postgres}
       AOA_DW_HOST: ${AOA_DW_HOST:-postgres}
       AOA_DW_PORT: ${AOA_DW_PORT:-5432}
       AOA_DW_DATABASE: ${AOA_DW_DATABASE:-enterprise_dw}
       AOA_DW_READER_USER: ${AOA_DW_READER_USER:-aoa_reader}
       AOA_DW_READER_PASSWORD: ${AOA_DW_READER_PASSWORD}
+      AOA_DW_DATABRICKS_HOST: ${AOA_DW_DATABRICKS_HOST:-}
+      AOA_DW_DATABRICKS_HTTP_PATH: ${AOA_DW_DATABRICKS_HTTP_PATH:-}
+      AOA_DW_DATABRICKS_WAREHOUSE_ID: ${AOA_DW_DATABRICKS_WAREHOUSE_ID:-}
+      AOA_DW_DATABRICKS_CLIENT_ID: ${AOA_DW_DATABRICKS_CLIENT_ID:-}
+      AOA_DW_DATABRICKS_CLIENT_SECRET: ${AOA_DW_DATABRICKS_CLIENT_SECRET:-}
+      AOA_DW_DATABRICKS_TOKEN: ${AOA_DW_DATABRICKS_TOKEN:-}
+      AOA_SQL_DIALECT: ${AOA_SQL_DIALECT:-}
       AOA_REDACT_PII: ${AOA_REDACT_PII:-true}
       AOA_ALLOWED_TOOLS: ${AOA_ALLOWED_TOOLS:-}
       AOA_POLICY_DIR: /policies

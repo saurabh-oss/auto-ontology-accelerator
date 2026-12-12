@@ -11,6 +11,7 @@ The status has not changed: this is a proof of concept. It runs on one machine w
 | `AOA_CONTENT_DIR` | empty: this repository | Where packs, policies, workflows, agent modules and `sources.yaml` are read from |
 | `AOA_DEMO_DATA` | `true` | `false` leaves out the synthetic warehouse (`docker-compose.demo.yml`) |
 | `AOA_MODEL_UPSTREAM`, `AOA_MODEL_UPSTREAM_RETRIEVAL` | build.nvidia.com | Where the model gate sends model calls |
+| `AOA_DW_KIND` | `postgres` | `databricks` makes the verifiers, the gateway's lookups and certified metrics read a Databricks SQL warehouse (section 2) |
 | `AOA_FIXTURE_DATABASE` | empty | A frozen copy of your warehouse that goldens and rehearsals are checked on (section 2) |
 | `AOA_LEDGER_STORE` | `file` | `postgres` keeps the decision ledger in a database that several gateways share (section 4) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty: no export | An OTLP/HTTP collector for the gateway's and model gate's traces and metrics (section 6) |
@@ -77,17 +78,46 @@ Use an account that can only read. Auto Ontology never needs to write to a sourc
 
 **Verified here:** with the worked example's `sources.yaml`, the bootstrap recognised the warehouse it had registered before and left it alone. A source with an unset `${NAME}`, and one whose host does not exist, each stopped the bootstrap before anything was registered (the second with upstream's own "Connection test failed"). Other connection types are passed to upstream unchanged; none has been run by this project.
 
-### What still assumes PostgreSQL
+### The accelerator's own reads: PostgreSQL or Databricks
 
-Three parts of the accelerator read a warehouse themselves rather than through Auto Ontology. Today all three use a PostgreSQL driver and the `AOA_DW_*` settings in `.env` (`AOA_DW_HOST`, `AOA_DW_PORT`, `AOA_DW_DATABASE`, `AOA_DW_READER_USER`, `AOA_DW_READER_PASSWORD`):
+Auto Ontology reads every source in `sources.yaml` itself. Three parts of the accelerator also read a warehouse directly, to run certified SQL: the pack verifier with the workflow rehearsal, the gateway (`verify` lookups and certified metrics served at `POST /certified`), and agents in `certified-sql` mode. They share one reader, `mcp-gateway/warehouse.py`, configured by the `AOA_DW_*` settings in `.env`:
 
-| Part | Effect on another warehouse type |
-| --- | --- |
-| The pack verifier (`verify_packs.ps1`) | Cannot run your packs. Write them for your warehouse anyway; upstream's own SQL validation checks them when the bootstrap registers them |
-| Policy fields declared with `verify` | Cannot be checked, so every proposal that relies on one is escalated to a human. That fails safe, but nothing runs unattended |
-| The agents' `-Evidence certified-sql` mode and the workflow rehearsal | Cannot run. Agents ask Auto Ontology instead (the default `ontology` mode) |
+| `AOA_DW_KIND` | Settings | What keeps it read-only |
+| --- | --- | --- |
+| `postgres` (default) | `AOA_DW_HOST`, `AOA_DW_PORT`, `AOA_DW_DATABASE`, `AOA_DW_READER_USER`, `AOA_DW_READER_PASSWORD` | The reader role's grants, and every session opened read-only with a statement timeout |
+| `databricks` | `AOA_DW_DATABRICKS_HOST`, `AOA_DW_DATABRICKS_HTTP_PATH` (the SQL warehouse's HTTP path), `AOA_DW_DATABASE` (the Unity Catalog catalog), and a service principal's `AOA_DW_DATABRICKS_CLIENT_ID` and `AOA_DW_DATABRICKS_CLIENT_SECRET`, or `AOA_DW_DATABRICKS_TOKEN` | Only the principal's grants: the API has no read-only session |
 
-The agents' network is internal and reaches only the gateway and the stack's own Postgres, so the certified-SQL mode reaches no other warehouse, even a PostgreSQL one, unless you give it a route.
+On Databricks:
+
+- **No driver.** Statements go to the SQL Statement Execution API (`POST /api/2.0/sql/statements`) over HTTPS. A statement still running after 50 seconds is cancelled. Parameters are sent as typed named parameters and never written into the SQL text. A result above the API's inline limit (25 MiB) fails, and so does a result link that points away from the workspace. A service principal's OAuth token is fetched once and reused until shortly before it expires.
+- **Grant the principal reads and nothing else:** *Can use* on the SQL warehouse, then:
+
+  ```sql
+  GRANT USE CATALOG ON CATALOG analytics TO `<application-id>`;
+  GRANT USE SCHEMA ON SCHEMA analytics.sales TO `<application-id>`;
+  GRANT SELECT ON SCHEMA analytics.sales TO `<application-id>`;
+  ```
+
+- **Write packs and evidence in Databricks SQL.** The evidence guards parse SQL in the dialect of `AOA_DW_KIND` (set `AOA_SQL_DIALECT` to override it). Databricks identifiers are case-insensitive, so the guards also match an identifier in another case or in backticks.
+- **`AOA_FIXTURE_DATABASE` names another catalog** for the frozen copy that goldens and rehearsals are checked on.
+- **Agents read through the gateway.** Their network reaches only the gateway and the stack's own Postgres, and they are never given a Databricks credential. An agent gets a certified number from the gateway when it is a pack metric and the action names it in `evidence.answers`. A statement an agent would run itself stops it with a message that says so. In the worked example, the onboarding agent reads only pack metrics, while the marketing agent also runs its own `campaign_summary` statement, so on Databricks it would stop there. The rehearsal in `verify_workflows.ps1` runs in the operator's container and reads the warehouse directly.
+- **Register the same warehouse with Auto Ontology** in `sources.yaml`, with the fields of upstream's Databricks connection:
+
+  ```yaml
+    - name: lakehouse
+      connection:
+        type: databricks
+        host: dbc-1234abcd-5678.cloud.databricks.com
+        http_path: /sql/1.0/warehouses/1234567890abcdef
+        database: analytics
+        password: ${DATABRICKS_TOKEN}
+  ```
+
+On Kubernetes, set `warehouse.kind: databricks` and `warehouse.databricks.{host, httpPath, credentialsSecret}` in the chart's values. The gateway then reads the credential's keys from that Secret.
+
+Snowflake, BigQuery and other warehouses are not supported by these three parts yet. Write packs for them anyway: upstream's own SQL validation checks them when the bootstrap registers them. A policy field declared with `verify` then escalates every proposal that relies on it: that fails safe, but nothing runs unattended.
+
+**Verified here:** the reader has tests against a fake Statement Execution API built from Databricks' API reference: typed values, catalog and warehouse id, parameters kept out of the SQL text, result chunks, failed and cancelled statements, refused credentials, one OAuth sign-in for many statements, and a result link to another host. The evidence guards have tests on Databricks SQL: backticked identifiers in another case, `current_date()`, `GROUP BY ALL` and three-part names. The chart renders with these values, and refuses to render without them. On PostgreSQL the same reader passed every verifier on the running stack. **Not run against a Databricks workspace.**
 
 ### Golden values on data that moves
 
@@ -262,8 +292,8 @@ Set the addresses in `.env` (on Kubernetes: `gateway.actions.env`, and `gateway.
 
 | Need | State | Open item |
 | --- | --- | --- |
-| Pack verifier and `verify` lookups for Databricks, Snowflake, BigQuery and others | **To build:** PostgreSQL only | [GAPS](GAPS.md) R13 |
-| Drift checks for goldens on data that changes daily | **Built:** a fixture copy for goldens, `-Live` for the live warehouse, `verify_ontology.ps1` for Auto Ontology (section 2). PostgreSQL only | R13 |
+| Pack verifier, `verify` lookups and certified metrics on your warehouse | **Built for PostgreSQL and Databricks** (section 2). Databricks is tested against a fake API only, not run on a workspace; agents there read only through the gateway. Snowflake, BigQuery and others: to build | [GAPS](GAPS.md) R13 |
+| Drift checks for goldens on data that changes daily | **Built:** a fixture copy for goldens, `-Live` for the live warehouse, `verify_ontology.ps1` for Auto Ontology (section 2). Run on PostgreSQL | R13 |
 | Approvers who sign in | **Built at the gateway**, by e-mail from the contracts, with an approval page at `/approvals` (section 5). Run live on a temporary gateway, not on Kubernetes; groups cannot be mapped to roles | R9 |
 | Ledger and daily totals shared by more than one gateway | **Built:** `AOA_LEDGER_STORE=postgres` (section 4). Not yet the default here | R6 |
 | Call budgets shared by more than one gateway | **Built** with the Postgres store (section 4); covered by tests, not run live. The identity cache is still per gateway | R6 |

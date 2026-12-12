@@ -329,5 +329,85 @@ window.AOA_TOUR = {
     ]
    }
   ]
+ },
+ "gates": {
+  "bounds": [
+   {
+    "cmd": ".\\scripts\\run_agent.ps1",
+    "lines": [
+     "  campaign_budget_shift: $4,276.77  CMP-1005 -> CMP-1039",
+     null,
+     "    decision:  AUTO_EXECUTE  (id 4e46ccdd-7666-4829-aa8c-25aa72d671e4, policy bd90e7956fff756e)",
+     "      - Within every autonomous bound.",
+     "    -> executed (simulated ad-platform call; see var/agent/executed_actions.jsonl)"
+    ]
+   }
+  ],
+  "spoof": [
+   {
+    "cmd": ".\\scripts\\demo.ps1 spoof",
+    "lines": [
+     "1. The marketing agent's token, declaring itself to be cfo@example.com:",
+     "   HTTP 403  {\"error\":\"identity_mismatch\",\"detail\":\"'x-auto-ontology-user-id' does not match the authenticated caller.\"}"
+    ]
+   }
+  ],
+  "uncertified": [
+   {
+    "cmd": ".\\scripts\\demo.ps1 drift",
+    "lines": [
+     "Proposal:   move $2,000 from CMP-1010 to CMP-1011 (2% of a $100,000 budget, confidence 0.99)",
+     null,
+     "Decision:   ESCALATE  (id 0b8ee005)",
+     "  - Evidence SQL reads mktg_gold.fct_crm_conv without the certified filter(s) deal_stg_cd = 'CLOSED_WON' (Revenue is booked (closed-won) revenue under the certified last-touch model.)."
+    ]
+   }
+  ],
+  "limits": [
+   {
+    "cmd": ".\\scripts\\run_agent.ps1",
+    "lines": [
+     "  campaign_budget_shift: $29,117.01  CMP-1007 -> CMP-1016",
+     null,
+     "    decision:  ESCALATE  (id 568ddc14-e1e2-49b6-9cab-f04acc92cd16, policy bd90e7956fff756e)",
+     "      - Shift $29,117.01 exceeds the autonomous cap of $5,000.00.",
+     "      - Shift is 24.3% of the source budget; the autonomous limit is 10%.",
+     "      - Would bring today's autonomous total to $33,393.78; the daily limit is $15,000.00.",
+     "    -> [Tier 3] waiting for marketing-ops-approvers in the decision ledger"
+    ]
+   }
+  ],
+  "repeat": [
+   {
+    "cmd": ".\\scripts\\run_agent.ps1 -Evidence certified-sql",
+    "lines": [
+     "  campaign_budget_shift: $4,357.08  CMP-1005 -> CMP-1039",
+     null,
+     "    decision:  DENY  (id 313f22a3-acf5-44dc-a9e2-d9048fecaa01, policy bd90e7956fff756e)",
+     "      - Already decided: decision 4e46ccdd for the same source_campaign CMP-1005, target_campaign CMP-1039 was carried out at 2026-12-10T20:30:07Z. The same action on the same target is decided once in 24 hours.",
+     "    -> a repeat; nothing done"
+    ]
+   }
+  ],
+  "shadow": [
+   {
+    "cmd": ".\\scripts\\run_agent.ps1 -Workflow onboarding_unblocker -Evidence certified-sql",
+    "lines": [
+     "  onboarding_queue_escalation: HRIS  2 overdue task(s)",
+     null,
+     "    decision:  ESCALATE  (id 167d5e64-1df4-43cf-b0bc-65fa45c2929e, policy 82c6ef79b42a73b6)",
+     "      - Shadow mode: this would have been auto-executed. A human decides while the workflow earns autonomy.",
+     "    -> [Tier 3] waiting for people-ops-approvers in the decision ledger; expires 2026-12-14T22:20:33Z"
+    ]
+   },
+   {
+    "cmd": ".\\scripts\\run_agent.ps1 -Workflow onboarding_unblocker -Resume",
+    "lines": [
+     "  onboarding_queue_escalation: HRIS  2 overdue task(s)",
+     "    approved by people.approver@example.com: Raise it with the HR systems team",
+     "    -> executed by the gateway (dry run: would POST to tickets.example)"
+    ]
+   }
+  ]
  }
 };

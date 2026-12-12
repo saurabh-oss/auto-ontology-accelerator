@@ -95,7 +95,13 @@ spec:
             - {name: AOA_MAX_PROPOSALS_PER_WINDOW, value: {{ .Values.gateway.maxProposalsPerWindow | quote }}}
             - {name: AOA_REDACT_PII, value: {{ .Values.gateway.redactPii | quote }}}
             - {name: AOA_ALLOWED_TOOLS, value: {{ .Values.gateway.allowedTools | quote }}}
-            # Read-only warehouse access, for policy fields declared with `verify`.
+            # Read-only warehouse access, for policy fields declared with `verify`
+            # and certified metrics (POST /certified).
+            - {name: AOA_DW_KIND, value: {{ .Values.warehouse.kind | quote }}}
+            {{- if eq .Values.warehouse.kind "databricks" }}
+            - {name: AOA_DW_DATABRICKS_HOST, value: {{ required "warehouse.databricks.host is required when warehouse.kind is databricks" .Values.warehouse.databricks.host | quote }}}
+            - {name: AOA_DW_DATABRICKS_HTTP_PATH, value: {{ required "warehouse.databricks.httpPath is required when warehouse.kind is databricks" .Values.warehouse.databricks.httpPath | quote }}}
+            {{- end }}
             - {name: AOA_DW_HOST, value: {{ .Values.warehouse.host | quote }}}
             - {name: AOA_DW_PORT, value: {{ .Values.warehouse.port | quote }}}
             - {name: AOA_DW_DATABASE, value: {{ .Values.warehouse.database | quote }}}
@@ -126,6 +132,13 @@ spec:
             {{- if not (hasPrefix "AOA_ACTION_" .) }}{{ fail (printf "gateway.actions.secretKeys: %s must start with AOA_ACTION_" .) }}{{ end }}
             - name: {{ . }}
               valueFrom: {secretKeyRef: {name: {{ required "gateway.actions.secretName is needed for secretKeys" $.Values.gateway.actions.secretName | quote }}, key: {{ . | quote }}}}
+            {{- end }}
+            {{- if eq .Values.warehouse.kind "databricks" }}
+            {{- $dbx := required "warehouse.databricks.credentialsSecret is required when warehouse.kind is databricks" .Values.warehouse.databricks.credentialsSecret }}
+            {{- range list "AOA_DW_DATABRICKS_CLIENT_ID" "AOA_DW_DATABRICKS_CLIENT_SECRET" "AOA_DW_DATABRICKS_TOKEN" }}
+            - name: {{ . }}
+              valueFrom: {secretKeyRef: {name: {{ $dbx | quote }}, key: {{ . }}, optional: true}}
+            {{- end }}
             {{- end }}
             {{- if $tls }}
             - {name: UVICORN_SSL_CERTFILE, value: /tls/tls.crt}

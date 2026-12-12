@@ -11,8 +11,10 @@ fastest proof that a KPI definition means what it says.
     python tools/packs.py verify --live     # on data that moves: SQL runs, columns, traps
 
 Goldens hold only on data that does not move: the synthetic warehouse, or a
-frozen copy of yours named by AOA_FIXTURE_DATABASE (same server and reader
-role), which this verifier then reads instead of the live warehouse. On the live
+frozen copy of yours named by AOA_FIXTURE_DATABASE (another database on the same
+PostgreSQL server, or another catalog on Databricks, readable by the same
+account), which this verifier then reads instead of the live warehouse. The
+warehouse is PostgreSQL or Databricks SQL (AOA_DW_KIND; mcp-gateway/warehouse.py). On the live
 warehouse, use --live: every certified query must still run and return the
 columns its golden names, and every trap must still give a different answer.
 Whether Auto Ontology still holds these definitions is tools/ontology.py.
@@ -30,23 +32,19 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import psycopg
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-gateway"))
+import warehouse  # noqa: E402
+from warehouse import QueryError, Warehouse  # noqa: E402
 
 PACK_DIR = Path(os.environ.get("AOA_CONTENT") or Path(__file__).resolve().parents[1]) / "semantic-packs"
 
 
-def connect(live: bool = False) -> psycopg.Connection:
+def connect(live: bool = False) -> Warehouse:
     """The fixture copy when AOA_FIXTURE_DATABASE names one, unless ``live``."""
     fixture = None if live else os.environ.get("AOA_FIXTURE_DATABASE")
-    return psycopg.connect(
-        host=os.environ.get("PGHOST", "postgres"),
-        port=int(os.environ.get("PGPORT", "5432")),
-        dbname=fixture or os.environ.get("AOA_DW_DATABASE", "enterprise_dw"),
-        user=os.environ.get("AOA_DW_READER_USER", "aoa_reader"),
-        password=os.environ["AOA_DW_READER_PASSWORD"],
-        autocommit=True,
-    )
+    return warehouse.from_env(fixture or None)
 
 
 def plain(value: Any) -> Any:
@@ -57,15 +55,13 @@ def plain(value: Any) -> Any:
     return value
 
 
-def query(conn: psycopg.Connection, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
+def query(conn: Warehouse, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
     """The columns a query returns (known even when it returns no rows), and its rows."""
-    with conn.cursor() as cur:
-        cur.execute(sql)
-        columns = [c.name for c in cur.description or []]
-        return columns, [{k: plain(v) for k, v in zip(columns, row)} for row in cur.fetchall()]
+    columns, rows = conn.query(sql, timeout_s=50)
+    return columns, [{k: plain(v) for k, v in zip(columns, row)} for row in rows]
 
 
-def run(conn: psycopg.Connection, sql: str) -> list[dict[str, Any]]:
+def run(conn: Warehouse, sql: str) -> list[dict[str, Any]]:
     return query(conn, sql)[1]
 
 
@@ -122,9 +118,9 @@ def verify(write: bool, live: bool = False) -> int:
                 name = metric["name"]
                 try:
                     columns, actual = query(conn, metric["sql"])
-                except psycopg.Error as exc:
+                except QueryError as exc:
                     failures += 1
-                    print(f"  FAIL  {name}: certified SQL does not run: {str(exc).splitlines()[0]}")
+                    print(f"  FAIL  {name}: certified SQL does not run: {exc}")
                     continue
                 results[name] = actual
                 expected = metric["golden_rows"] if "golden_rows" in metric else [metric.get("golden") or {}]
@@ -151,9 +147,9 @@ def verify(write: bool, live: bool = False) -> int:
                     try:
                         wrong = run(conn, trap["sql"])
                         right = run(conn, trap["compare_to"]) if trap.get("compare_to") else actual
-                    except psycopg.Error as exc:
+                    except QueryError as exc:
                         failures += 1
-                        print(f"  FAIL  trap '{trap['name']}': does not run: {str(exc).splitlines()[0]}")
+                        print(f"  FAIL  trap '{trap['name']}': does not run: {exc}")
                         continue
                     if rows_equal(wrong, right):
                         failures += 1

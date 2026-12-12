@@ -142,6 +142,8 @@ The chart writes two Secrets unless told not to:
 
 Warehouse passwords that `sources.yaml` writes as `${NAME}` come from the bootstrap's environment: put them in a Secret and list it under `bootstrap.extraEnvFrom`.
 
+To have the gateway's `verify` lookups and certified metrics read a Databricks SQL warehouse, set `warehouse.kind: databricks`, `warehouse.database` to the catalog, and `warehouse.databricks.host`, `httpPath` and `credentialsSecret`. That Secret holds a service principal's `AOA_DW_DATABRICKS_CLIENT_ID` and `AOA_DW_DATABRICKS_CLIENT_SECRET`, or `AOA_DW_DATABRICKS_TOKEN`; the gateway is given those keys only, and agents none ([PRODUCTION.md](PRODUCTION.md), section 2). The chart renders with these values; it has not been run against a workspace.
+
 The bootstrap needs upstream's administrator password, which it reads from upstream's Secret. The gateway, the agents and the operator's Jobs never get an administrator credential, as on Compose.
 
 ## TLS

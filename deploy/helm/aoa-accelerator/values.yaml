@@ -164,12 +164,26 @@ observability:
     key: ""
 
 # The warehouse the gateway's `verify` lookups and certified-SQL agents read,
-# with a read-only role. PostgreSQL only (docs/GAPS.md R13).
+# with a read-only role.
 warehouse:
+  # postgres, or databricks (a SQL warehouse, through the Statement Execution
+  # API). On Databricks `database` is the Unity Catalog catalog, the gateway's
+  # egress must reach the workspace over HTTPS, and agents read certified
+  # metrics only through the gateway: they are never given a Databricks
+  # credential. Not yet run against a workspace (docs/GAPS.md R13).
+  kind: postgres
   host: postgres
   port: 5432
   database: enterprise_dw
   readerUser: aoa_reader
+  databricks:
+    host: ""              # e.g. dbc-1234abcd-5678.cloud.databricks.com
+    httpPath: ""          # the SQL warehouse's HTTP path: /sql/1.0/warehouses/<id>
+    # A Secret holding AOA_DW_DATABRICKS_CLIENT_ID and AOA_DW_DATABRICKS_CLIENT_SECRET
+    # (a service principal's OAuth secret), or AOA_DW_DATABRICKS_TOKEN. Grant
+    # that principal USE CATALOG, USE SCHEMA and SELECT only: on Databricks,
+    # read-only rests on its grants.
+    credentialsSecret: ""
 
 # ---------------------------------------------------------------------------
 # Content: packs, policies, workflows, agent modules and sources.yaml, from

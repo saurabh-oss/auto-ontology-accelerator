@@ -124,28 +124,6 @@
     }, 260 + (stopAt + 1) * 330 + 260);
   };
 
-  // Hero: auto-cycling loop.
-  const hero = $("#hero-inspector");
-  if (hero) {
-    let i = 0, timer;
-    const HOLD = 4600;
-    const next = () => {
-      hero.style.setProperty("--p", 0);
-      renderInspector(hero, SCENARIOS[i % SCENARIOS.length]);
-      i++;
-      if (calm) return;
-      const began = performance.now();
-      const tick = (now) => {
-        const p = Math.min(1, (now - began) / HOLD);
-        hero.style.setProperty("--p", p);
-        if (p < 1) timer = requestAnimationFrame(tick); else next();
-      };
-      timer = requestAnimationFrame(tick);
-    };
-    next();
-    document.addEventListener("visibilitychange", () => { if (document.hidden) cancelAnimationFrame(timer); else if (!calm) { cancelAnimationFrame(timer); next(); } });
-  }
-
   // Trust-model section: user-driven.
   const sim = $("#sim-inspector"), simButtons = $("#scenario-buttons");
   if (sim && simButtons) {
